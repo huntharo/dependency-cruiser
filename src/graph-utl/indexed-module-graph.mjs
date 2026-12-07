@@ -255,7 +255,7 @@ export default class IndexedModuleGraph {
    * @param {ICycleVertex} pInitialVertex the node to be tested
    * @param {IEdge} pCurrentDependency The 'to' node to be traversed as a dependency object of the previous 'from' traversed
    * @param {ICycleVertex} pCurrentVertex the vertex pCurrentDependency points to
-   * @returns {Array<IMiniDependency>} see description above
+   * @returns {Map<string, IEdge> | undefined} cycle edges in reverse order, keyed by target
    */
   #getCycle(pInitialVertex, pCurrentDependency, pCurrentVertex) {
     const lSearchStart = this.#searchStart;
@@ -265,12 +265,12 @@ export default class IndexedModuleGraph {
 
     for (let lIndex = 0; lIndex < lTargets.length; lIndex++) {
       if (lTargets[lIndex] === pInitialVertex) {
-        return pInitialVertex === pCurrentVertex
-          ? [this.#geldEdge(lEdges[lIndex])]
-          : [
-              this.#geldEdge(pCurrentDependency),
-              this.#geldEdge(lEdges[lIndex]),
-            ];
+        const lClosingEdge = lEdges[lIndex];
+        const lCycle = new Map([[lClosingEdge.name, lClosingEdge]]);
+        if (pInitialVertex !== pCurrentVertex) {
+          lCycle.set(pCurrentDependency.name, pCurrentDependency);
+        }
+        return lCycle;
       }
     }
 
@@ -284,18 +284,13 @@ export default class IndexedModuleGraph {
         }
         const lCycle = this.#getCycle(pInitialVertex, lEdges[lIndex], lTarget);
 
-        if (
-          lCycle.length > 0 &&
-          !lCycle.some((pSome) => pSome.name === pCurrentDependency.name)
-        ) {
-          /** @type {Array<IMiniDependency>} */
-          const lResult = [];
-          lResult.push(this.#geldEdge(pCurrentDependency), ...lCycle);
-          return lResult;
+        if (lCycle && !lCycle.has(pCurrentDependency.name)) {
+          lCycle.set(pCurrentDependency.name, pCurrentDependency);
+          return lCycle;
         }
       }
     }
-    return [];
+    return undefined;
   }
 
   /**
@@ -332,10 +327,13 @@ export default class IndexedModuleGraph {
     const lCycleVertices = this.#getCycleVertices();
 
     this.#searchStart = this.#clock;
-    return this.#getCycle(
+    const lCycle = this.#getCycle(
       lCycleVertices.get(pInitialSource),
       lCurrentDependency,
       lCycleVertices.get(pCurrentSource),
     );
+    return lCycle
+      ? Array.from(lCycle.values(), (pEdge) => this.#geldEdge(pEdge)).reverse()
+      : [];
   }
 }

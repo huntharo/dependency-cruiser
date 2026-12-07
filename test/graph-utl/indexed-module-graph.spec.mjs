@@ -1,5 +1,5 @@
 /* eslint-disable no-magic-numbers, no-undefined */
-import { deepEqual, equal } from "node:assert/strict";
+import { deepEqual, equal, ok } from "node:assert/strict";
 import unIndexedModules from "./__mocks__/un-indexed-modules.mjs";
 import unIndexedModulesWithoutDependents from "./__mocks__/un-indexed-modules-without-dependents.mjs";
 import cycleInputGraphs from "./__mocks__/cycle-input-graphs.mjs";
@@ -629,6 +629,30 @@ describe("[U] graph-utl/indexed-module-graph - getCycle (reused graph)", () => {
         lExpected.map((pName) => ({ name: pName, dependencyTypes: [] })),
       );
     }
+  });
+
+  it("reads each edge name a bounded number of times when assembling a long cycle", () => {
+    const lSize = 32;
+    const lModules = Array.from({ length: lSize }, (_pValue, pIndex) => ({
+      source: String(pIndex),
+      dependencies: [{ resolved: String((pIndex + 1) % lSize) }],
+    }));
+    const lGraph = new IndexedModuleGraph(lModules);
+    let lNameReads = 0;
+    for (const lModule of lModules) {
+      const [lEdge] = lGraph.findVertexByName(lModule.source).dependencies;
+      Object.defineProperty(lEdge, "name", {
+        get() {
+          lNameReads += 1;
+          return lEdge.resolved;
+        },
+      });
+    }
+    deepEqual(
+      lGraph.getCycle("0", "1").map(({ name }) => name),
+      lModules.map(({ dependencies }) => dependencies[0].resolved),
+    );
+    ok(lNameReads <= 8 * lSize, `read ${lNameReads} names for ${lSize} edges`);
   });
 
   it("preserves edge metadata across repeated searches from different vertices", () => {
