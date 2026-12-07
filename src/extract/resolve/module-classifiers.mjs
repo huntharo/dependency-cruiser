@@ -135,76 +135,47 @@ function getWorkspacesArray(pManifestWorkspacesField) {
   return [];
 }
 
+// Manifests come from getManifest's per-cruise cache. Weak keys let their
+// matchers expire with them, including when a later cruise reloads a manifest.
+const WORKSPACE_MATCHERS = new WeakMap();
+const SYMLINKED_WORKSPACE_MATCHERS = new WeakMap();
+
+function getWorkspaceMatcher(pWorkspaces, pCache, pPrefix) {
+  if (!pCache.has(pWorkspaces)) {
+    // Workspace globs name folders. Include their contents and avoid doubling
+    // a trailing slash. Keep the existing coercion of non-string entries.
+    const lGlobs = pWorkspaces.map((pWorkspace) =>
+      typeof pWorkspace === "string" && pWorkspace.endsWith("/")
+        ? `${pPrefix}${pWorkspace}**`
+        : `${pPrefix}${pWorkspace}/**`,
+    );
+    pCache.set(pWorkspaces, picomatch(lGlobs));
+  }
+  return pCache.get(pWorkspaces);
+}
+
 /**
  * @param {string} pModuleName
  * @param {string} pResolvedModuleName
  * @param {object} pManifest
  * @returns {boolean}
  */
-// eslint-disable-next-line max-lines-per-function
 function isWorkspaceAliased(pModuleName, pResolvedModuleName, pManifest) {
-  // reference: https://docs.npmjs.com/cli/v10/using-npm/workspaces
-  // for yarn the workspaces field might be either an array or
-  // an object. To prevent the code from borking we check whether it's an array
-  // see https://github.com/sverweij/dependency-cruiser/issues/919
   const lWorkspaces = getWorkspacesArray(pManifest?.workspaces);
-  if (lWorkspaces.length > 0) {
-    // workspaces are an array of globs that match the (sub) workspace
-    // folder itself only.
-    //
-    // workspaces: [
-    //  "packages/*",  -> matches packages/a, packages/b, packages/c, ...
-    //  "libs/x",      -> matches libs/x
-    //  "libs/y",      -> matches libs/y
-    //  "apps"         -> matches apps
-    // ]
-    //
-    // By definition this will _never_ match resolved module names.
-    // E.g. in packages/a => packages/a/dist/main/index.js or
-    // in libs/x => libs/x/index.js
-    //
-    // This is why we chuck a `/**` at the end of each workspace glob, which
-    // transforms it into a 'starts with' glob. And yeah, you can have a /
-    // at the end of a glob. And because double slashes are taken literally
-    // we have a ternary operator to prevent those.
-    //
-    // oh and: ```picomatch.isMatch('asdf', 'asdf/**') === true``` so
-    // in case it's only 'asdf' that's in the resolved module name for some reason
-    // we're good as well.
-    //
-    // workspaces is supposed to be array of strings, where each string is
-    // a glob pattern. However, in the field there's occasions where it's
-    // not a string. We'll just ignore those for now, hence the presence of
-    // the `typeof pWorkspace === "string"` check.
-    const lModuleFriendlyWorkspaceGlobs = lWorkspaces.map((pWorkspace) =>
-      typeof pWorkspace === "string" && pWorkspace.endsWith("/")
-        ? `${pWorkspace}**`
-        : `${pWorkspace}/**`,
-    );
-    if (picomatch.isMatch(pResolvedModuleName, lModuleFriendlyWorkspaceGlobs)) {
-      return true;
-    }
-    // it's possible to run node with --preserve-symlinks. The symlinked workspace folders
-    // then are not resolved to their realpath.
-    // So we need to check both the thing in node_modules _and_ the resolved
-    // thing. Annoyingly, the symlink in node_modules is the `name` attribute
-    // of the workspace, not the path of the workspace itself. So if it's
-    // in node_modules we need to check against the unresolved modulename.
-    //
-    // Other than the detection for when symlinks are resolved to their realpath
-    // (the if above), this is a 'best effort' detection only for now; there's
-    // guaranteed to be scenarios where this will fail. How often is the
-    // --preserve-symlinks flag used in practice, though?
-    const lModuleFriendlyWorkspaceGlobsWithNodeModules =
-      lModuleFriendlyWorkspaceGlobs.map(
-        (pWorkspace) => `(node_modules/)?${pWorkspace}`,
-      );
-    return picomatch.isMatch(
-      pModuleName,
-      lModuleFriendlyWorkspaceGlobsWithNodeModules,
-    );
-  }
-  return false;
+  return (
+    lWorkspaces.length > 0 &&
+    (getWorkspaceMatcher(
+      lWorkspaces,
+      WORKSPACE_MATCHERS,
+      "",
+    )(pResolvedModuleName) ||
+      // With --preserve-symlinks the package can retain its node_modules path.
+      getWorkspaceMatcher(
+        lWorkspaces,
+        SYMLINKED_WORKSPACE_MATCHERS,
+        "(node_modules/)?",
+      )(pModuleName))
+  );
 }
 
 /**
