@@ -1,7 +1,8 @@
 import { join } from "node:path";
-import extractES6Deps from "./extract-es6-deps.mjs";
-import extractCommonJSDeps from "./extract-cjs-deps.mjs";
-import extractAMDDeps from "./extract-amd-deps.mjs";
+import { simple as walk_simple, base as walk_base } from "acorn-walk";
+import { getES6Visitors } from "./extract-es6-deps.mjs";
+import { getCommonJSVisitors } from "./extract-cjs-deps.mjs";
+import { getAMDVisitors } from "./extract-amd-deps.mjs";
 import { getASTCached } from "./parse.mjs";
 import extractStats from "./extract-stats.mjs";
 
@@ -17,22 +18,30 @@ export function extract(
 ) {
   const lDependencies = [];
   const lAST = getASTCached(join(baseDir, pFileName), pTranspileOptions);
+  const lVisitors = {};
 
   if (moduleSystems.includes("cjs")) {
-    extractCommonJSDeps(
-      lAST,
-      lDependencies,
-      "cjs",
-      exoticRequireStrings,
-      detectProcessBuiltinModuleCalls,
+    Object.assign(
+      lVisitors,
+      getCommonJSVisitors(
+        lDependencies,
+        "cjs",
+        exoticRequireStrings,
+        detectProcessBuiltinModuleCalls,
+      ),
     );
   }
   if (moduleSystems.includes("es6")) {
-    extractES6Deps(lAST, lDependencies);
+    Object.assign(lVisitors, getES6Visitors(lDependencies));
   }
   if (moduleSystems.includes("amd")) {
-    extractAMDDeps(lAST, lDependencies, exoticRequireStrings);
+    Object.assign(
+      lVisitors,
+      getAMDVisitors(lDependencies, exoticRequireStrings),
+    );
   }
+
+  walk_simple(lAST, lVisitors, walk_base);
 
   return lDependencies;
 }

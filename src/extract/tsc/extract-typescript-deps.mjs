@@ -506,7 +506,7 @@ function walk(
   pDetectJSDocImports,
   pDetectProcessBuiltinModuleCalls,
 ) {
-  return (pASTNode) => {
+  function lVisit(pASTNode) {
     // in javascript the native compiler adds nodes it derived from jsdoc
     // (e.g. for types in @type tags). Those are handled with the rest of the
     // jsdoc. As only the native compiler has these, the c8 ignore.
@@ -536,16 +536,10 @@ function walk(
       );
     }
 
-    typescript.forEachChild(
-      pASTNode,
-      walk(
-        pResult,
-        pExoticRequireStrings,
-        pDetectJSDocImports,
-        pDetectProcessBuiltinModuleCalls,
-      ),
-    );
-  };
+    typescript.forEachChild(pASTNode, lVisit);
+  }
+
+  return lVisit;
 }
 
 /**
