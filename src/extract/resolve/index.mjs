@@ -110,6 +110,34 @@ function getTypeScriptExtensionsToTry(pJavaScriptExtension) {
   return JS_TO_TS_MAP.get(pJavaScriptExtension) ?? [];
 }
 
+function canSkipInitialJsResolve(
+  pModule,
+  pStrippedModuleName,
+  pFileDirectory,
+  pResolveOptions,
+) {
+  if (
+    !COMMONJS_RESOLVABLE_MODULE_SYSTEMS.has(pModule.moduleSystem) ||
+    !isRelativeModuleName(pStrippedModuleName) ||
+    !canBeResolvedToTsVariant(pStrippedModuleName) ||
+    pStrippedModuleName.includes("?") ||
+    pStrippedModuleName.includes("#") ||
+    pResolveOptions?.alias ||
+    pResolveOptions?.extensionAlias ||
+    !pResolveOptions?.fileSystem?.statSync
+  ) {
+    return false;
+  }
+  try {
+    pResolveOptions.fileSystem.statSync(
+      path_resolve(pFileDirectory, pStrippedModuleName),
+    );
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 // eslint-disable-next-line max-lines-per-function
 function resolveWithRetry(
   pModule,
@@ -117,13 +145,20 @@ function resolveWithRetry(
   pFileDirectory,
   pResolveOptions,
 ) {
-  let lReturnValue = resolveModule(
+  const lStrippedModuleName = stripToModuleName(pModule.module);
+  let lReturnValue = canSkipInitialJsResolve(
     pModule,
-    pBaseDirectory,
+    lStrippedModuleName,
     pFileDirectory,
     pResolveOptions,
-  );
-  const lStrippedModuleName = stripToModuleName(pModule.module);
+  )
+    ? {
+        resolved: lStrippedModuleName,
+        coreModule: false,
+        followable: false,
+        couldNotResolve: true,
+      }
+    : resolveModule(pModule, pBaseDirectory, pFileDirectory, pResolveOptions);
 
   // when we feed the typescript compiler an import with an explicit .js(x) extension
   // and the .js(x) file does not exist, it tries files with the .ts, .tsx or
