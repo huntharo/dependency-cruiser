@@ -19,20 +19,15 @@ function hash(pString) {
   return createHash("sha1").update(pString).digest("base64");
 }
 
-// We should clear this cache when we're done with it (typically: after a cruise
-// is done). Not a big issue for cli use, though, might become one for repeated
-// runs in a long running process (e.g. when used as a library).
-/** @type {Map<string, string>} */
-const HASHES_CACHE = new Map();
-
 /**
  * @param {string} pFileName
+ * @param {Map<string, string>} [pFileHashes] hashes from this cruise
  * @returns {string}
  */
-export function getFileHashSync(pFileName) {
-  if (HASHES_CACHE.has(pFileName)) {
-    // @ts-expect-error TS2322 .has already guarantees the pFileName exists, and hence we can't get undefined
-    return HASHES_CACHE.get(pFileName);
+export function getFileHashSync(pFileName, pFileHashes) {
+  const lCachedHash = pFileHashes?.get(pFileName);
+  if (lCachedHash !== undefined) {
+    return lCachedHash;
   }
   let lHashedFileName = "file not found";
   try {
@@ -40,7 +35,7 @@ export function getFileHashSync(pFileName) {
   } catch {
     // will return "file not found" as per default
   }
-  HASHES_CACHE.set(pFileName, lHashedFileName);
+  pFileHashes?.set(pFileName, lHashedFileName);
   return lHashedFileName;
 }
 
