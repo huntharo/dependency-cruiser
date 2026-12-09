@@ -8,6 +8,10 @@ import wrap from "#extract/transpile/vue-template-wrap.cjs";
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
 describe("[I] vue transpiler", () => {
+  it("tells the vue transpiler is available", () => {
+    equal(wrap.isAvailable(), true);
+  });
+
   it("extracts the script content from a vue SFC", () => {
     equal(
       normalizeNewline(

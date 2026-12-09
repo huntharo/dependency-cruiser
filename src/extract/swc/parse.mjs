@@ -1,12 +1,19 @@
-import tryImport from "#utl/try-import.mjs";
+import tryRequire from "#utl/try-require.cjs";
 import meta from "#meta.cjs";
 
 /**
  * @import swcCore, { ParseOptions, ModuleItem } from "@swc/core";
  */
 
-/** @type {swcCore} */
-const swc = await tryImport("@swc/core", meta.supportedTranspilers.swc);
+/** @type {swcCore | false | null} */
+let gSwc = null;
+
+function getSwc() {
+  if (gSwc === null) {
+    gSwc = tryRequire("@swc/core", meta.supportedTranspilers.swc);
+  }
+  return gSwc;
+}
 
 /** @type {ParseOptions} */
 const SWC_PARSE_OPTIONS = {
@@ -49,7 +56,7 @@ export function getASTCached(pFileName) {
     return CACHE.get(pFileName);
   }
   /** @type {swcCore} */
-  const lAST = swc.parseFileSync(pFileName, getOptionsFor(pFileName));
+  const lAST = getSwc().parseFileSync(pFileName, getOptionsFor(pFileName));
   // only keep the last AST; older ones would only hold memory
   CACHE.clear();
   CACHE.set(pFileName, lAST);
@@ -64,7 +71,4 @@ export function clearCache() {
  * @returns {boolean} - true if the swc compiler is available,
  *                     false in all other cases
  */
-// @ts-expect-error dfdfd
-export const isAvailable = () => swc !== false;
-
-export const version = () => `@swc/core@${swc.version}`;
+export const isAvailable = () => getSwc() !== false;
