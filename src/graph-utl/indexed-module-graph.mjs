@@ -1,113 +1,152 @@
 /* eslint-disable security/detect-object-injection */
-import findCycleComponents from "./find-cycle-components.mjs";
+/* oxlint-disable no-bitwise */
+import { findCycleComponentsCSR } from "./find-cycle-components.mjs";
 
 /**
  * @import { IFolderDependency, IDependency, IFolder, IModule } from "../../types/cruise-result.mjs"
  * @import { DependencyType, IMiniDependency } from "../../types/shared-types.mjs"
- 
-* @typedef {(IDependency|IFolderDependency) & {name:string; dependencyTypes?: DependencyType[]}} IEdge
+ *
+ * @typedef {(IDependency|IFolderDependency) & {name:string; dependencyTypes?: DependencyType[]}} IEdge
  * @typedef {IModule|IFolder} IModuleOrFolder
  * @typedef {IModuleOrFolder & {dependencies: IEdge[]}} IVertex
- * @typedef {{name: string; edges: IEdge[]; targets: ICycleVertex[]; visitedAt: number}} ICycleVertex
  */
 
+function getEdgeName(pDependency) {
+  return pDependency.name ? pDependency.name : pDependency.resolved;
+}
+
 export default class IndexedModuleGraph {
-  #indexedGraph;
-  /** @type {Map<string, number>|undefined} */
-  #cycleComponents;
-  /** @type {Map<string, ICycleVertex>|undefined} */
-  #cycleVertices;
+  /** @type {number} */
+  #nodeCount;
+  /** @type {Map<string, number>} */
+  #nameToId;
+  /** @type {string[]} */
+  #idToName;
+  /** @type {IModuleOrFolder[]} */
+  #modules;
+  /** @type {Uint32Array} */
+  #head;
+  /** @type {Int32Array} */
+  #edgeTarget;
+  /** @type {(IDependency|IFolderDependency)[]} */
+  #edgeRef;
+  /** @type {Int32Array|null} */
+  #cycleComponents = null;
+  /** @type {Uint32Array|null} */
+  #sccHead = null;
+  /** @type {Int32Array|null} */
+  #sccTarget = null;
+  /** @type {Int32Array|null} */
+  #sccEdgeIdx = null;
+  /** @type {Int32Array|null} */
+  #visitedAt = null;
   #clock = 0;
   #searchStart = 0;
-  /**
-   * @param {IModuleOrFolder} pModule
-   * @returns {IVertex}
-   */
-  #normalizeModule(pModule) {
-    return {
-      ...pModule,
-      dependencies: (pModule?.dependencies ?? []).map((pDependency) => ({
-        ...pDependency,
-        name: pDependency.name ? pDependency.name : pDependency.resolved,
-      })),
-    };
-  }
-
-  #init(pModules, pIndexAttribute) {
-    this.#indexedGraph = new Map(
-      pModules.map((pModule) => [
-        pModule[pIndexAttribute],
-        this.#normalizeModule(pModule),
-      ]),
-    );
-  }
 
   /**
-   * @param {import("../../types/dependency-cruiser.mjs").IModule[]} pModules
+   * @param {IModuleOrFolder[]} pModules
    * @param {string} pIndexAttribute
    */
   constructor(pModules, pIndexAttribute = "source") {
-    this.#init(pModules, pIndexAttribute);
+    const lCount = pModules.length;
+    this.#nodeCount = lCount;
+    this.#modules = pModules;
+    const lNameToId = new Map();
+    const lIdToName = new Array(lCount);
+    let lTotalEdges = 0;
+
+    for (let lIndex = 0; lIndex < lCount; lIndex++) {
+      const lModule = pModules[lIndex];
+      const lName = lModule[pIndexAttribute];
+      lNameToId.set(lName, lIndex);
+      lIdToName[lIndex] = lName;
+      lTotalEdges += lModule.dependencies ? lModule.dependencies.length : 0;
+    }
+
+    this.#nameToId = lNameToId;
+    this.#idToName = lIdToName;
+
+    const lHead = new Uint32Array(lCount + 1);
+    const lEdgeTarget = new Int32Array(lTotalEdges);
+    const lEdgeRef = new Array(lTotalEdges);
+    let lCursor = 0;
+
+    for (let lIndex = 0; lIndex < lCount; lIndex++) {
+      lHead[lIndex] = lCursor;
+      const lDeps = pModules[lIndex].dependencies;
+      if (lDeps) {
+        for (let lDepIdx = 0; lDepIdx < lDeps.length; lDepIdx++) {
+          const lDep = lDeps[lDepIdx];
+          const lTargetId = lNameToId.get(getEdgeName(lDep));
+          lEdgeTarget[lCursor] = lTargetId === undefined ? -1 : lTargetId;
+          lEdgeRef[lCursor] = lDep;
+          lCursor += 1;
+        }
+      }
+    }
+    lHead[lCount] = lCursor;
+
+    this.#head = lHead;
+    this.#edgeTarget = lEdgeTarget;
+    this.#edgeRef = lEdgeRef;
   }
 
   /**
    * @param {string} pName
-   * @returns {IVertex}
+   * @returns {IVertex|undefined}
    */
   findVertexByName(pName) {
-    return this.#indexedGraph.get(pName);
+    const lId = this.#nameToId.get(pName);
+    if (lId === undefined) {
+      return undefined;
+    }
+    const lModule = this.#modules[lId];
+    return {
+      ...lModule,
+      dependencies: (lModule.dependencies ?? []).map((pDependency) => ({
+        ...pDependency,
+        name: getEdgeName(pDependency),
+      })),
+    };
   }
 
   /**
    * @param {string} pName - the name of the module to find transitive dependents of.
    * @param {number} pMaxDepth - the maximum depth to search for dependents.
-   *                  Defaults to 0 (no maximum). To only get direct dependents.
-   *                  specify 1. To get dependents of these dependents as well
-   *                  specify 2 - etc.
    * @param {number} pDepth - technical parameter - best to leave out of direct calls
    * @param {Set<string>} pVisited - technical parameter - best to leave out of direct calls
    * @returns {Array<string>}
    */
-  // eslint-disable-next-line complexity
   findTransitiveDependents(
     pName,
     pMaxDepth = 0,
     pDepth = 0,
     pVisited = new Set(),
   ) {
-    /** @type {string[]} */
-    let lReturnValue = [];
-    const lModule = this.#indexedGraph.get(pName);
-
-    if (lModule && (!pMaxDepth || pDepth <= pMaxDepth)) {
-      const lDependents = lModule.dependents || [];
-      const lVisited = pVisited.add(pName);
-
-      // @TODO this works for modules, but not for folders yet
-      if (lDependents.length > 0) {
-        for (const lDependent of lDependents) {
-          // eslint-disable-next-line max-depth
-          if (!lVisited.has(lDependent)) {
-            this.findTransitiveDependents(
-              lDependent,
-              pMaxDepth,
-              pDepth + 1,
-              lVisited,
-            );
-          }
-        }
-      }
-      lReturnValue = Array.from(lVisited);
+    const lId = this.#nameToId.get(pName);
+    if (lId === undefined || (pMaxDepth && pDepth > pMaxDepth)) {
+      return [];
     }
-    return lReturnValue;
+    const lModule = this.#modules[lId];
+    const lDependents = lModule.dependents || [];
+    pVisited.add(pName);
+
+    for (const lDependent of lDependents) {
+      if (!pVisited.has(lDependent)) {
+        this.findTransitiveDependents(
+          lDependent,
+          pMaxDepth,
+          pDepth + 1,
+          pVisited,
+        );
+      }
+    }
+    return Array.from(pVisited);
   }
 
   /**
    * @param {string} pName - the name of the module to find transitive dependencies of.
    * @param {number} pMaxDepth - the maximum depth to search for dependencies
-   *                  Defaults to 0 (no maximum). To only get direct dependencies.
-   *                  specify 1. To get dependencies of these dependencies as well
-   *                  specify 2 - etc.
    * @param {number} pDepth - technical parameter - best to leave out of direct calls
    * @param {Set<string>} pVisited - technical parameter - best to leave out of direct calls
    * @returns {Array<string>}
@@ -118,43 +157,36 @@ export default class IndexedModuleGraph {
     pDepth = 0,
     pVisited = new Set(),
   ) {
-    /** @type {string[]} */
-    let lReturnValue = [];
-    /** @type {IVertex} */
-    const lModule = this.#indexedGraph.get(pName);
-
-    if (lModule && (!pMaxDepth || pDepth <= pMaxDepth)) {
-      const lDependencies = lModule.dependencies;
-      const lVisited = pVisited.add(pName);
-
-      if (lDependencies.length > 0) {
-        // eslint-disable-next-line budapestian/local-variable-pattern
-        for (const { name } of lDependencies) {
-          // eslint-disable-next-line max-depth
-          if (!lVisited.has(name)) {
-            this.findTransitiveDependencies(
-              name,
-              pMaxDepth,
-              pDepth + 1,
-              lVisited,
-            );
-          }
-        }
-      }
-      lReturnValue = Array.from(lVisited);
+    const lId = this.#nameToId.get(pName);
+    if (lId === undefined || (pMaxDepth && pDepth > pMaxDepth)) {
+      return [];
     }
-    return lReturnValue;
+    pVisited.add(pName);
+
+    const lEnd = this.#head[lId + 1];
+    for (let lEdge = this.#head[lId]; lEdge < lEnd; lEdge++) {
+      const lTargetName = getEdgeName(this.#edgeRef[lEdge]);
+      if (!pVisited.has(lTargetName)) {
+        this.findTransitiveDependencies(
+          lTargetName,
+          pMaxDepth,
+          pDepth + 1,
+          pVisited,
+        );
+      }
+    }
+    return Array.from(pVisited);
   }
 
   /**
-   *
-   * @param {IEdge} pEdge
+   * @param {number} pEdgeIdx
    * @returns {IMiniDependency}
    */
-  #geldEdge(pEdge) {
+  #geldEdge(pEdgeIdx) {
+    const lEdge = this.#edgeRef[pEdgeIdx];
     return {
-      name: pEdge.name,
-      dependencyTypes: pEdge.dependencyTypes ?? [],
+      name: getEdgeName(lEdge),
+      dependencyTypes: lEdge.dependencyTypes ?? [],
     };
   }
 
@@ -165,23 +197,22 @@ export default class IndexedModuleGraph {
    * @returns {Array<IMiniDependency>}
    */
   getPath(pFrom, pTo, pVisited = new Set()) {
-    /** @type {IVertex} */
-    const lFromNode = this.#indexedGraph.get(pFrom);
-
+    const lFromId = this.#nameToId.get(pFrom);
     pVisited.add(pFrom);
 
-    if (!lFromNode) {
+    if (lFromId === undefined) {
       return [];
     }
-    for (const lDependency of lFromNode.dependencies) {
-      if (!pVisited.has(lDependency.name)) {
-        if (lDependency.name === pTo) {
-          return [this.#geldEdge(lDependency)];
+    const lEnd = this.#head[lFromId + 1];
+    for (let lEdge = this.#head[lFromId]; lEdge < lEnd; lEdge++) {
+      const lTargetName = getEdgeName(this.#edgeRef[lEdge]);
+      if (!pVisited.has(lTargetName)) {
+        if (lTargetName === pTo) {
+          return [this.#geldEdge(lEdge)];
         }
-        const lCandidatePath = this.getPath(lDependency.name, pTo, pVisited);
-
+        const lCandidatePath = this.getPath(lTargetName, pTo, pVisited);
         if (lCandidatePath.length > 0) {
-          return [this.#geldEdge(lDependency)].concat(lCandidatePath);
+          return [this.#geldEdge(lEdge)].concat(lCandidatePath);
         }
       }
     }
@@ -192,106 +223,112 @@ export default class IndexedModuleGraph {
   /**
    * Computed once per graph, on first use.
    *
-   * @returns {Map<string, number>} module name => the strongly connected
-   *          component it's in. Only has entries for modules on a cycle.
+   * @returns {Int32Array} component ID per node (`-1` if not on a cycle)
    */
   #getCycleComponents() {
-    this.#cycleComponents ??= findCycleComponents(
-      new Map(
-        Array.from(this.#indexedGraph, ([pName, pVertex]) => [
-          pName,
-          pVertex.dependencies.map(({ name }) => name),
-        ]),
-      ),
+    this.#cycleComponents ??= findCycleComponentsCSR(
+      this.#nodeCount,
+      this.#head,
+      this.#edgeTarget,
     );
     return this.#cycleComponents;
   }
 
   /**
-   * Computed once per graph, on first use.
-   *
-   * @returns {Map<string, ICycleVertex>} module name => the module with only
-   *          the dependencies that stay within its strongly connected
-   *          component. Only has entries for modules on a cycle.
+   * Builds a compact CSR sub-graph containing only edges within each cycle SCC.
    */
-  #getCycleVertices() {
-    if (!this.#cycleVertices) {
-      const lCycleComponents = this.#getCycleComponents();
-      /** @type {Map<string, ICycleVertex>} */
-      const lCycleVertices = new Map();
+  #ensureSccGraph() {
+    if (this.#sccHead !== null) {
+      return;
+    }
+    const lCompId = this.#getCycleComponents();
+    const lCount = this.#nodeCount;
+    const lHead = this.#head;
+    const lTargets = this.#edgeTarget;
+    let lSccEdges = 0;
 
-      for (const lName of lCycleComponents.keys()) {
-        lCycleVertices.set(lName, {
-          name: lName,
-          edges: [],
-          targets: [],
-          visitedAt: 0,
-        });
+    for (let lNode = 0; lNode < lCount; lNode++) {
+      const lComp = lCompId[lNode];
+      if (lComp < 0) {
+        continue;
       }
-      for (const [lName, lCycleVertex] of lCycleVertices) {
-        const lCycleComponent = lCycleComponents.get(lName);
+      for (let lEdge = lHead[lNode]; lEdge < lHead[lNode + 1]; lEdge++) {
+        const lTarget = lTargets[lEdge];
+        if (lTarget >= 0 && lCompId[lTarget] === lComp) {
+          lSccEdges += 1;
+        }
+      }
+    }
 
-        for (const lDependency of this.#indexedGraph.get(lName).dependencies) {
-          // eslint-disable-next-line max-depth
-          if (lCycleComponents.get(lDependency.name) === lCycleComponent) {
-            lCycleVertex.edges.push(lDependency);
-            lCycleVertex.targets.push(lCycleVertices.get(lDependency.name));
+    const lSccHead = new Uint32Array(lCount + 1);
+    const lSccTarget = new Int32Array(lSccEdges);
+    const lSccEdgeIdx = new Int32Array(lSccEdges);
+    let lCursor = 0;
+
+    for (let lNode = 0; lNode < lCount; lNode++) {
+      lSccHead[lNode] = lCursor;
+      const lComp = lCompId[lNode];
+      if (lComp >= 0) {
+        for (let lEdge = lHead[lNode]; lEdge < lHead[lNode + 1]; lEdge++) {
+          const lTarget = lTargets[lEdge];
+          if (lTarget >= 0 && lCompId[lTarget] === lComp) {
+            lSccTarget[lCursor] = lTarget;
+            lSccEdgeIdx[lCursor] = lEdge;
+            lCursor += 1;
           }
         }
       }
-      this.#cycleVertices = lCycleVertices;
     }
-    return this.#cycleVertices;
+    lSccHead[lCount] = lCursor;
+
+    this.#sccHead = lSccHead;
+    this.#sccTarget = lSccTarget;
+    this.#sccEdgeIdx = lSccEdgeIdx;
+    this.#visitedAt = new Int32Array(lCount);
   }
 
   /**
-   * Returns the first non-zero length path from pInitialSource to pInitialSource
-   * Returns the empty array if there is no such path
-   *
-   * A vertex counts as visited in the current search when its visitedAt is
-   * later than the search's start. The edges a vertex follows are the ones
-   * to vertices that weren't visited yet when the search entered it.
-   *
-   * @param {ICycleVertex} pInitialVertex the node to be tested
-   * @param {IEdge} pCurrentDependency The 'to' node to be traversed as a dependency object of the previous 'from' traversed
-   * @param {ICycleVertex} pCurrentVertex the vertex pCurrentDependency points to
-   * @returns {Array<IMiniDependency>} see description above
+   * @param {number} pInitialId
+   * @param {number} pCurrentEdgeIdx
+   * @param {number} pCurrentId
+   * @returns {Array<IMiniDependency>}
    */
-  #getCycle(pInitialVertex, pCurrentDependency, pCurrentVertex) {
+  #getCycle(pInitialId, pCurrentEdgeIdx, pCurrentId) {
     const lSearchStart = this.#searchStart;
     const lEnteredAt = this.#clock;
-    const lTargets = pCurrentVertex.targets;
-    const lEdges = pCurrentVertex.edges;
+    const lStart = this.#sccHead[pCurrentId];
+    const lEnd = this.#sccHead[pCurrentId + 1];
+    const lSccTarget = this.#sccTarget;
+    const lSccEdgeIdx = this.#sccEdgeIdx;
+    const lVisitedAt = this.#visitedAt;
 
-    for (let lIndex = 0; lIndex < lTargets.length; lIndex++) {
-      if (lTargets[lIndex] === pInitialVertex) {
-        return pInitialVertex === pCurrentVertex
-          ? [this.#geldEdge(lEdges[lIndex])]
+    for (let lIndex = lStart; lIndex < lEnd; lIndex++) {
+      if (lSccTarget[lIndex] === pInitialId) {
+        return pInitialId === pCurrentId
+          ? [this.#geldEdge(lSccEdgeIdx[lIndex])]
           : [
-              this.#geldEdge(pCurrentDependency),
-              this.#geldEdge(lEdges[lIndex]),
+              this.#geldEdge(pCurrentEdgeIdx),
+              this.#geldEdge(lSccEdgeIdx[lIndex]),
             ];
       }
     }
 
-    for (let lIndex = 0; lIndex < lTargets.length; lIndex++) {
-      const lTarget = lTargets[lIndex];
+    for (let lIndex = lStart; lIndex < lEnd; lIndex++) {
+      const lTarget = lSccTarget[lIndex];
+      const lTargetVisited = lVisitedAt[lTarget];
 
-      if (lTarget.visitedAt <= lSearchStart || lTarget.visitedAt > lEnteredAt) {
-        if (lTarget.visitedAt <= lSearchStart) {
+      if (lTargetVisited <= lSearchStart || lTargetVisited > lEnteredAt) {
+        if (lTargetVisited <= lSearchStart) {
           this.#clock += 1;
-          lTarget.visitedAt = this.#clock;
+          lVisitedAt[lTarget] = this.#clock;
         }
-        const lCycle = this.#getCycle(pInitialVertex, lEdges[lIndex], lTarget);
+        const lCycle = this.#getCycle(pInitialId, lSccEdgeIdx[lIndex], lTarget);
 
         if (
           lCycle.length > 0 &&
-          !lCycle.some((pSome) => pSome.name === pCurrentDependency.name)
+          !lCycle.some((pSome) => pSome.name === this.#idToName[pCurrentId])
         ) {
-          /** @type {Array<IMiniDependency>} */
-          const lResult = [];
-          lResult.push(this.#geldEdge(pCurrentDependency), ...lCycle);
-          return lResult;
+          return [this.#geldEdge(pCurrentEdgeIdx), ...lCycle];
         }
       }
     }
@@ -302,40 +339,44 @@ export default class IndexedModuleGraph {
    * Returns the first non-zero length path from pInitialSource to pInitialSource
    * Returns the empty array if there is no such path
    *
-   * @param {string} pInitialSource The 'source' attribute of the node to be tested
-   *                                (source uniquely identifying a node)
-   * @param {string} pCurrentSource The 'source' attribute of the 'to' node to
-   *                                be traversed
-   * @returns {Array<IMiniDependency>}   see description above
+   * @param {string} pInitialSource
+   * @param {string} pCurrentSource
+   * @returns {Array<IMiniDependency>}
    */
   getCycle(pInitialSource, pCurrentSource) {
-    const lCycleComponents = this.#getCycleComponents();
-    const lCycleComponent = lCycleComponents.get(pInitialSource);
+    const lInitialId = this.#nameToId.get(pInitialSource);
+    const lCurrentId = this.#nameToId.get(pCurrentSource);
 
-    // no cycle can contain the dependency unless both ends are in the same
-    // strongly connected component
+    if (lInitialId === undefined || lCurrentId === undefined) {
+      return [];
+    }
+    const lCycleComponents = this.#getCycleComponents();
+    const lCycleComponent = lCycleComponents[lInitialId];
+
     if (
-      lCycleComponent === undefined ||
-      lCycleComponent !== lCycleComponents.get(pCurrentSource)
+      lCycleComponent < 0 ||
+      lCycleComponent !== lCycleComponents[lCurrentId]
     ) {
       return [];
     }
-    /** @type {IVertex} */
-    const lInitialNode = this.#indexedGraph.get(pInitialSource);
-    const lCurrentDependency = lInitialNode.dependencies.find(
-      (pDependency) => pDependency.name === pCurrentSource,
-    );
 
-    if (!lCurrentDependency) {
+    let lCurrentEdgeIdx = -1;
+    for (
+      let lEdge = this.#head[lInitialId];
+      lEdge < this.#head[lInitialId + 1];
+      lEdge++
+    ) {
+      if (this.#edgeTarget[lEdge] === lCurrentId) {
+        lCurrentEdgeIdx = lEdge;
+        break;
+      }
+    }
+
+    if (lCurrentEdgeIdx < 0) {
       return [];
     }
-    const lCycleVertices = this.#getCycleVertices();
-
+    this.#ensureSccGraph();
     this.#searchStart = this.#clock;
-    return this.#getCycle(
-      lCycleVertices.get(pInitialSource),
-      lCurrentDependency,
-      lCycleVertices.get(pCurrentSource),
-    );
+    return this.#getCycle(lInitialId, lCurrentEdgeIdx, lCurrentId);
   }
 }

@@ -26,15 +26,14 @@ export default function deriveOrphans(
   { skipAnalysisNotInRules, ruleSet },
 ) {
   if (!skipAnalysisNotInRules || hasOrphanRule(ruleSet)) {
-    // just like the dependents derivation, creating this data structure
-    // might seem overkill, but it can save effort here as well, even though
-    // isOrphan has early exits the dependents derivation doesn't:
-    // - when the module already has dependencies (quick length check)
-    // - when dependents are already calculated (quick length check as well). If
-    //   they are, the lModulesWithDependencySet is created for naught.
-    const lModulesWithDependencySet = new ModuleGraphWithDependencySet(
-      pModules,
+    // Only build the reverse-dependency lookup if at least one zero-dependency
+    // module does not already carry its precomputed `dependents` array.
+    const lNeedsLookup = pModules.some(
+      (pModule) => pModule.dependencies.length === 0 && !pModule.dependents,
     );
+    const lModulesWithDependencySet = lNeedsLookup
+      ? new ModuleGraphWithDependencySet(pModules)
+      : null;
 
     return pModules.map((pModule) => ({
       ...pModule,

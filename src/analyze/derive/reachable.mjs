@@ -1,4 +1,5 @@
 /* eslint-disable security/detect-object-injection, no-inline-comments */
+/* oxlint-disable no-bitwise */
 import {
   matchToModulePath,
   matchToModulePathNot,
@@ -101,249 +102,377 @@ function hasCapturingGroups(pRule) {
   );
 }
 
-function buildGraphMaps(pGraph) {
-  const lForwardMap = new Map();
-  const lReverseMap = new Map();
+/**
+ * Builds a dense integer-ID CSR forward + reverse adjacency structure over pGraph.
+ *
+ * @param {any[]} pGraph
+ */
+function buildCSRGraph(pGraph) {
+  const lNodeCount = pGraph.length;
+  /** @type {Map<string, number>} */
+  const lNameToId = new Map();
+  let lEdgeCount = 0;
 
-  for (const lModule of pGraph) {
-    const lEdges = (lModule.dependencies ?? []).map((pDependency) => ({
-      name: pDependency.resolved,
-      dependencyTypes: pDependency.dependencyTypes ?? [],
-    }));
+  for (let lIndex = 0; lIndex < lNodeCount; lIndex++) {
+    const lModule = pGraph[lIndex];
+    lNameToId.set(lModule.source, lIndex);
+    lEdgeCount += lModule.dependencies ? lModule.dependencies.length : 0;
+  }
 
-    lForwardMap.set(lModule.source, lEdges);
-    for (const lEdge of lEdges) {
-      let lPredecessors = lReverseMap.get(lEdge.name);
-      if (!lPredecessors) {
-        lPredecessors = [];
-        lReverseMap.set(lEdge.name, lPredecessors);
+  const lHead = new Uint32Array(lNodeCount + 1);
+  const lEdgeTarget = new Int32Array(lEdgeCount);
+  const lEdgeDep = new Array(lEdgeCount);
+  const lInDegree = new Uint32Array(lNodeCount);
+  let lCursor = 0;
+  let lValidEdges = 0;
+
+  for (let lNode = 0; lNode < lNodeCount; lNode++) {
+    lHead[lNode] = lCursor;
+    const lDeps = pGraph[lNode].dependencies;
+    if (lDeps) {
+      for (let lDepIdx = 0; lDepIdx < lDeps.length; lDepIdx++) {
+        const lDep = lDeps[lDepIdx];
+        const lTargetId = lNameToId.get(lDep.resolved);
+        if (lTargetId === undefined) {
+          lEdgeTarget[lCursor] = -1;
+        } else {
+          lEdgeTarget[lCursor] = lTargetId;
+          lInDegree[lTargetId] += 1;
+          lValidEdges += 1;
+        }
+        lEdgeDep[lCursor] = lDep;
+        lCursor += 1;
       }
-      lPredecessors.push(lModule.source);
+    }
+  }
+  lHead[lNodeCount] = lCursor;
+
+  const lRevHead = new Uint32Array(lNodeCount + 1);
+  for (let lNode = 0; lNode < lNodeCount; lNode++) {
+    lRevHead[lNode + 1] = lRevHead[lNode] + lInDegree[lNode];
+  }
+  const lWritePos = new Uint32Array(lRevHead.subarray(0, lNodeCount));
+  const lRevSource = new Uint32Array(lValidEdges);
+
+  for (let lNode = 0; lNode < lNodeCount; lNode++) {
+    for (let lEdge = lHead[lNode]; lEdge < lHead[lNode + 1]; lEdge++) {
+      const lTarget = lEdgeTarget[lEdge];
+      if (lTarget >= 0) {
+        lRevSource[lWritePos[lTarget]] = lNode;
+        lWritePos[lTarget] += 1;
+      }
     }
   }
 
-  return { forwardMap: lForwardMap, reverseMap: lReverseMap };
+  return {
+    nodeCount: lNodeCount,
+    head: lHead,
+    edgeTarget: lEdgeTarget,
+    edgeDep: lEdgeDep,
+    revHead: lRevHead,
+    revSource: lRevSource,
+  };
 }
 
-function enqueuePredecessors(pNode, pReverseMap, pVisited, pQueue) {
-  const lPredecessors = pReverseMap.get(pNode);
-  if (!lPredecessors) {
-    return;
-  }
-  for (const lPredecessor of lPredecessors) {
-    if (!pVisited.has(lPredecessor)) {
-      pVisited.add(lPredecessor);
-      pQueue.push(lPredecessor);
+function enqueuePredecessors(pNodeId, pCSR, pVisitedBits, pQueue, pTail) {
+  let lTail = pTail;
+  const lRevSource = pCSR.revSource;
+  const lEnd = pCSR.revHead[pNodeId + 1];
+
+  for (let lEdge = pCSR.revHead[pNodeId]; lEdge < lEnd; lEdge++) {
+    const lPred = lRevSource[lEdge];
+    const lWord = lPred >>> 5;
+    const lMask = 1 << (lPred & 31);
+    if ((pVisitedBits[lWord] & lMask) === 0) {
+      pVisitedBits[lWord] |= lMask;
+      pQueue[lTail] = lPred;
+      lTail += 1;
     }
   }
+  return lTail;
 }
 
-function computeCanReachSet(pTargetSources, pReverseMap) {
-  const lCanReach = new Set();
-  const lQueue = [];
+function computeCanReachBitmap(pTargetIds, pCSR) {
+  const lBitmap = new Uint32Array((pCSR.nodeCount + 31) >>> 5);
+  const lQueue = new Int32Array(pCSR.nodeCount);
+  let lTail = 0;
 
-  for (const lTarget of pTargetSources) {
-    enqueuePredecessors(lTarget, pReverseMap, lCanReach, lQueue);
+  for (let lIndex = 0; lIndex < pTargetIds.length; lIndex++) {
+    lTail = enqueuePredecessors(
+      pTargetIds[lIndex],
+      pCSR,
+      lBitmap,
+      lQueue,
+      lTail,
+    );
   }
 
   let lHead = 0;
-  while (lHead < lQueue.length) {
-    enqueuePredecessors(lQueue[lHead++], pReverseMap, lCanReach, lQueue);
+  while (lHead < lTail) {
+    lTail = enqueuePredecessors(lQueue[lHead], pCSR, lBitmap, lQueue, lTail);
+    lHead += 1;
   }
 
-  return lCanReach;
+  return lBitmap;
 }
 
-function recordOrigin(pTarget, pOrigin, pOrigins, pQueue) {
-  const lTargetOrigins = pOrigins.get(pTarget);
-  if (!lTargetOrigins) {
-    pOrigins.set(pTarget, [pOrigin]);
-    pQueue.push([pTarget, pOrigin]);
-  } else if (lTargetOrigins.length < 2 && lTargetOrigins[0] !== pOrigin) {
-    lTargetOrigins.push(pOrigin);
-    pQueue.push([pTarget, pOrigin]);
-  }
+function hasBit(pBitmap, pId) {
+  return (pBitmap[pId >>> 5] & (1 << (pId & 31))) !== 0;
 }
 
 /**
- * Multi-source forward BFS recording up to two distinct origin `from` modules
- * per visited node (via paths of length >= 1). Keeping up to two origins lets
- * us answer in O(1) whether a node is reachable from some `from` module other
- * than itself, while bounding total work to O(|V| + |E|).
+ * Multi-source forward BFS recording up to two distinct origin `from` IDs per
+ * visited node (via paths of length >= 1) in flat Int32Arrays.
  */
-function computeReachableOrigins(pFromSources, pForwardMap) {
-  const lOrigins = new Map();
-  const lQueue = [];
+function computeReachableOrigins(pFromIds, pCSR) {
+  const lNodeCount = pCSR.nodeCount;
+  const lOrigin1 = new Int32Array(lNodeCount).fill(-1);
+  const lOrigin2 = new Int32Array(lNodeCount).fill(-1);
+  const lQueueNode = new Int32Array(lNodeCount * 2);
+  const lQueueOrigin = new Int32Array(lNodeCount * 2);
+  let lTail = 0;
 
-  for (const lFrom of pFromSources) {
-    for (const lEdge of pForwardMap.get(lFrom)) {
-      recordOrigin(lEdge.name, lFrom, lOrigins, lQueue);
+  function recordOrigin(pTarget, pOrigin) {
+    if (lOrigin1[pTarget] === -1) {
+      lOrigin1[pTarget] = pOrigin;
+      lQueueNode[lTail] = pTarget;
+      lQueueOrigin[lTail] = pOrigin;
+      lTail += 1;
+    } else if (lOrigin2[pTarget] === -1 && lOrigin1[pTarget] !== pOrigin) {
+      lOrigin2[pTarget] = pOrigin;
+      lQueueNode[lTail] = pTarget;
+      lQueueOrigin[lTail] = pOrigin;
+      lTail += 1;
     }
   }
 
-  let lHead = 0;
-  while (lHead < lQueue.length) {
-    const [lCurrent, lOrigin] = lQueue[lHead++];
-    for (const lEdge of pForwardMap.get(lCurrent) ?? []) {
-      recordOrigin(lEdge.name, lOrigin, lOrigins, lQueue);
-    }
-  }
-
-  return lOrigins;
-}
-
-function isReachableFromOther(pSource, pReachableOrigins) {
-  const lOrigins = pReachableOrigins.get(pSource);
-  return lOrigins ? lOrigins.some((pOrigin) => pOrigin !== pSource) : false;
-}
-
-function isReachableFromSet(pTarget, pFromSet, pReverseMap) {
-  const lVisited = new Set();
-  const lQueue = [];
-
-  enqueuePredecessors(pTarget, pReverseMap, lVisited, lQueue);
-
-  let lHead = 0;
-  while (lHead < lQueue.length) {
-    const lCurrent = lQueue[lHead++];
-    if (pFromSet.has(lCurrent)) {
-      return true;
-    }
-    enqueuePredecessors(lCurrent, pReverseMap, lVisited, lQueue);
-  }
-
-  return false;
-}
-
-function findReachableParents(pStart, pForwardMap) {
-  const lVisited = new Set([pStart]);
-  const lParent = new Map();
-  const lQueue = [pStart];
-  let lHead = 0;
-
-  while (lHead < lQueue.length) {
-    const lCurrent = lQueue[lHead++];
-    for (const lEdge of pForwardMap.get(lCurrent) ?? []) {
-      if (!lVisited.has(lEdge.name)) {
-        lVisited.add(lEdge.name);
-        lParent.set(lEdge.name, { prev: lCurrent, edge: lEdge });
-        lQueue.push(lEdge.name);
+  const lHeadArr = pCSR.head;
+  const lTargets = pCSR.edgeTarget;
+  for (let lIndex = 0; lIndex < pFromIds.length; lIndex++) {
+    const lFrom = pFromIds[lIndex];
+    for (let lEdge = lHeadArr[lFrom]; lEdge < lHeadArr[lFrom + 1]; lEdge++) {
+      const lTarget = lTargets[lEdge];
+      if (lTarget >= 0) {
+        recordOrigin(lTarget, lFrom);
       }
     }
   }
 
-  return lParent;
+  let lHead = 0;
+  while (lHead < lTail) {
+    const lCurrent = lQueueNode[lHead];
+    const lOrigin = lQueueOrigin[lHead];
+    lHead += 1;
+    for (
+      let lEdge = lHeadArr[lCurrent];
+      lEdge < lHeadArr[lCurrent + 1];
+      lEdge++
+    ) {
+      const lTarget = lTargets[lEdge];
+      if (lTarget >= 0) {
+        recordOrigin(lTarget, lOrigin);
+      }
+    }
+  }
+
+  return { origin1: lOrigin1, origin2: lOrigin2 };
 }
 
-function reconstructPath(pTarget, pParent) {
-  const lPath = [];
-  let lCursor = pTarget;
+function isReachableFromOther(pNodeId, pReachableOrigins) {
+  const lO1 = pReachableOrigins.origin1[pNodeId];
+  if (lO1 === -1) {
+    return false;
+  }
+  return lO1 !== pNodeId || pReachableOrigins.origin2[pNodeId] !== -1;
+}
 
-  while (pParent.has(lCursor)) {
-    const lStep = pParent.get(lCursor);
-    lPath.push(lStep.edge);
-    lCursor = lStep.prev;
+function isReachableFromBitmap(pTargetId, pFromBitmap, pCSR) {
+  const lVisited = new Uint32Array((pCSR.nodeCount + 31) >>> 5);
+  const lQueue = new Int32Array(pCSR.nodeCount);
+  let lTail = enqueuePredecessors(pTargetId, pCSR, lVisited, lQueue, 0);
+  let lHead = 0;
+
+  while (lHead < lTail) {
+    const lCurrent = lQueue[lHead];
+    lHead += 1;
+    if (hasBit(pFromBitmap, lCurrent)) {
+      return true;
+    }
+    lTail = enqueuePredecessors(lCurrent, pCSR, lVisited, lQueue, lTail);
+  }
+  return false;
+}
+
+function findReachableParents(pStartId, pCSR) {
+  const lNodeCount = pCSR.nodeCount;
+  const lVisited = new Uint32Array((lNodeCount + 31) >>> 5);
+  const lParentNode = new Int32Array(lNodeCount).fill(-1);
+  const lParentEdge = new Int32Array(lNodeCount).fill(-1);
+  const lQueue = new Int32Array(lNodeCount);
+  lVisited[pStartId >>> 5] |= 1 << (pStartId & 31);
+  lQueue[0] = pStartId;
+  let lHead = 0;
+  let lTail = 1;
+  const lHeadArr = pCSR.head;
+  const lTargets = pCSR.edgeTarget;
+
+  while (lHead < lTail) {
+    const lCurrent = lQueue[lHead];
+    lHead += 1;
+    for (
+      let lEdge = lHeadArr[lCurrent];
+      lEdge < lHeadArr[lCurrent + 1];
+      lEdge++
+    ) {
+      const lTarget = lTargets[lEdge];
+      if (lTarget >= 0) {
+        const lWord = lTarget >>> 5;
+        const lMask = 1 << (lTarget & 31);
+        if ((lVisited[lWord] & lMask) === 0) {
+          lVisited[lWord] |= lMask;
+          lParentNode[lTarget] = lCurrent;
+          lParentEdge[lTarget] = lEdge;
+          lQueue[lTail] = lTarget;
+          lTail += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    parentNode: lParentNode,
+    parentEdge: lParentEdge,
+    reachedCount: lTail - 1,
+  };
+}
+
+function reconstructPath(pTargetId, pParentNode, pParentEdge, pCSR) {
+  const lPath = [];
+  let lCursor = pTargetId;
+
+  while (pParentNode[lCursor] !== -1) {
+    const lDep = pCSR.edgeDep[pParentEdge[lCursor]];
+    lPath.push({
+      name: lDep.resolved,
+      dependencyTypes: lDep.dependencyTypes ?? [],
+    });
+    lCursor = pParentNode[lCursor];
   }
   lPath.reverse();
   return lPath;
 }
 
 function addReachesToModule(
-  pModule,
-  pCandidateToModules,
-  pForwardMap,
+  pGraph,
+  pModuleId,
+  pCandidateToIds,
+  pCSR,
   pReachableRule,
-  pCanReachTo,
+  pCanReachBitmap,
 ) {
-  if (pCanReachTo && !pCanReachTo.has(pModule.source)) {
-    return pModule;
+  if (pCanReachBitmap && !hasBit(pCanReachBitmap, pModuleId)) {
+    return;
   }
-
-  const lParent = findReachableParents(pModule.source, pForwardMap);
-  if (lParent.size === 0) {
-    return pModule;
+  const { parentNode, parentEdge, reachedCount } = findReachableParents(
+    pModuleId,
+    pCSR,
+  );
+  if (reachedCount === 0) {
+    return;
   }
+  const lFromModule = pGraph[pModuleId];
 
-  for (const lToModule of pCandidateToModules) {
+  for (let lIndex = 0; lIndex < pCandidateToIds.length; lIndex++) {
+    const lToId = pCandidateToIds[lIndex];
     if (
-      lParent.has(lToModule.source) &&
-      (pCanReachTo || isModuleInRuleTo(pReachableRule, lToModule, pModule))
+      parentNode[lToId] !== -1 &&
+      (pCanReachBitmap ||
+        isModuleInRuleTo(pReachableRule, pGraph[lToId], lFromModule))
     ) {
-      pModule.reaches = mergeReachesProperties(
-        pModule,
-        lToModule,
+      lFromModule.reaches = mergeReachesProperties(
+        lFromModule,
+        pGraph[lToId],
         pReachableRule,
-        reconstructPath(lToModule.source, lParent),
+        reconstructPath(lToId, parentNode, parentEdge, pCSR),
       );
     }
   }
-  return pModule;
 }
 
 function addReachableToModule(
-  pModule,
+  pGraph,
+  pModuleId,
   pReachableRule,
-  pFilteredFromModules,
+  pFromIds,
   pHasGroups,
   pReachableOrigins,
-  pReverseMap,
+  pCSR,
 ) {
+  const lModule = pGraph[pModuleId];
   if (!pHasGroups) {
-    if (!isModuleInRuleTo(pReachableRule, pModule)) {
-      return pModule;
+    if (!isModuleInRuleTo(pReachableRule, lModule)) {
+      return;
     }
-    const lFirstMatchedFrom = pFilteredFromModules.find(
-      (pFromModule) => pFromModule.source !== pModule.source,
-    );
-    if (!lFirstMatchedFrom) {
-      return pModule;
+    let lFirstFromId = -1;
+    for (let lIndex = 0; lIndex < pFromIds.length; lIndex++) {
+      if (pFromIds[lIndex] !== pModuleId) {
+        lFirstFromId = pFromIds[lIndex];
+        break;
+      }
     }
-    pModule.reachable = mergeReachableProperties(
-      pModule,
+    if (lFirstFromId === -1) {
+      return;
+    }
+    lModule.reachable = mergeReachableProperties(
+      lModule,
       pReachableRule,
-      isReachableFromOther(pModule.source, pReachableOrigins),
-      lFirstMatchedFrom.source,
+      isReachableFromOther(pModuleId, pReachableOrigins),
+      pGraph[lFirstFromId].source,
     );
-    return pModule;
+    return;
   }
 
-  const lMatchingFromSources = [];
-  for (const lFromModule of pFilteredFromModules) {
+  const lMatchingBitmap = new Uint32Array((pCSR.nodeCount + 31) >>> 5);
+  let lFirstMatchId = -1;
+  for (let lIndex = 0; lIndex < pFromIds.length; lIndex++) {
+    const lFromId = pFromIds[lIndex];
     if (
-      pModule.source !== lFromModule.source &&
-      isModuleInRuleTo(pReachableRule, pModule, lFromModule)
+      pModuleId !== lFromId &&
+      isModuleInRuleTo(pReachableRule, lModule, pGraph[lFromId])
     ) {
-      lMatchingFromSources.push(lFromModule.source);
+      if (lFirstMatchId === -1) {
+        lFirstMatchId = lFromId;
+      }
+      lMatchingBitmap[lFromId >>> 5] |= 1 << (lFromId & 31);
     }
   }
-  if (lMatchingFromSources.length === 0) {
-    return pModule;
+  if (lFirstMatchId === -1) {
+    return;
   }
 
   const lIsReachable =
-    isReachableFromOther(pModule.source, pReachableOrigins) &&
-    isReachableFromSet(
-      pModule.source,
-      new Set(lMatchingFromSources),
-      pReverseMap,
-    );
-  pModule.reachable = mergeReachableProperties(
-    pModule,
+    isReachableFromOther(pModuleId, pReachableOrigins) &&
+    isReachableFromBitmap(pModuleId, lMatchingBitmap, pCSR);
+  lModule.reachable = mergeReachableProperties(
+    lModule,
     pReachableRule,
     lIsReachable,
-    lMatchingFromSources[0],
+    pGraph[lFirstMatchId].source,
   );
-  return pModule;
 }
 
-function addReachabilityToGraph(
-  pGraph,
-  pReachableRule,
-  pForwardMap,
-  pReverseMap,
-) {
+function addReachabilityToGraph(pGraph, pReachableRule, pCSR) {
   const lIsInRuleFrom = isModuleInRuleFrom(pReachableRule);
-  const lFromModules = pGraph.filter(lIsInRuleFrom);
+  const lFromIds = [];
+  const lFromBitmap = new Uint32Array((pCSR.nodeCount + 31) >>> 5);
+
+  for (let lIndex = 0; lIndex < pGraph.length; lIndex++) {
+    if (lIsInRuleFrom(pGraph[lIndex])) {
+      lFromIds.push(lIndex);
+      lFromBitmap[lIndex >>> 5] |= 1 << (lIndex & 31);
+    }
+  }
+
   const lHasGroups = hasCapturingGroups(pReachableRule);
   const lNeedsReaches =
     pReachableRule.to.reachable === true ||
@@ -353,50 +482,61 @@ function addReachabilityToGraph(
     pReachableRule.name === "not-in-allowed" ||
     Boolean(pReachableRule.module);
 
-  let lCandidateToModules = pGraph;
-  let lCanReachTo = null;
-  if (!lHasGroups && lNeedsReaches) {
-    lCandidateToModules = pGraph.filter((pModule) =>
-      isModuleInRuleTo(pReachableRule, pModule),
-    );
-    lCanReachTo = computeCanReachSet(
-      lCandidateToModules.map((pModule) => pModule.source),
-      pReverseMap,
-    );
+  let lCandidateToIds = null;
+  let lCanReachBitmap = null;
+  if (lNeedsReaches) {
+    lCandidateToIds = [];
+    if (!lHasGroups) {
+      for (let lIndex = 0; lIndex < pGraph.length; lIndex++) {
+        if (isModuleInRuleTo(pReachableRule, pGraph[lIndex])) {
+          lCandidateToIds.push(lIndex);
+        }
+      }
+      lCanReachBitmap = computeCanReachBitmap(lCandidateToIds, pCSR);
+    } else {
+      for (let lIndex = 0; lIndex < pGraph.length; lIndex++) {
+        lCandidateToIds.push(lIndex);
+      }
+    }
   }
 
   const lReachableOrigins = lNeedsReachable
-    ? computeReachableOrigins(
-        lFromModules.map((pModule) => pModule.source),
-        pForwardMap,
-      )
+    ? computeReachableOrigins(lFromIds, pCSR)
     : null;
 
-  return pGraph.map((pModule) => {
-    // mutating pModule intentionally for performance; callers pass a cloned graph
-    let lModule = pModule;
-
-    if (lNeedsReaches && lIsInRuleFrom(lModule)) {
-      lModule = addReachesToModule(
-        lModule,
-        lCandidateToModules,
-        pForwardMap,
+  for (let lIndex = 0; lIndex < pGraph.length; lIndex++) {
+    if (lNeedsReaches && hasBit(lFromBitmap, lIndex)) {
+      addReachesToModule(
+        pGraph,
+        lIndex,
+        lCandidateToIds,
+        pCSR,
         pReachableRule,
-        lCanReachTo,
+        lCanReachBitmap,
       );
     }
     if (lNeedsReachable) {
-      lModule = addReachableToModule(
-        lModule,
+      addReachableToModule(
+        pGraph,
+        lIndex,
         pReachableRule,
-        lFromModules,
+        lFromIds,
         lHasGroups,
         lReachableOrigins,
-        pReverseMap,
+        pCSR,
       );
     }
-    return lModule;
-  });
+  }
+}
+
+function shallowCloneForReachable(pGraph) {
+  return pGraph.map((pModule) => ({
+    ...pModule,
+    ...(pModule.reachable
+      ? { reachable: structuredClone(pModule.reachable) }
+      : {}),
+    ...(pModule.reaches ? { reaches: structuredClone(pModule.reaches) } : {}),
+  }));
 }
 
 /**
@@ -411,17 +551,11 @@ export default function deriveReachables(pGraph, pRuleSet) {
   const lReachableRules = pRuleSet ? getReachableRules(pRuleSet) : [];
 
   if (lReachableRules.length > 0) {
-    const { forwardMap: lForwardMap, reverseMap: lReverseMap } =
-      buildGraphMaps(pGraph);
+    const lCSR = buildCSRGraph(pGraph);
+    const lResultGraph = shallowCloneForReachable(pGraph);
 
-    let lResultGraph = structuredClone(pGraph);
     for (const lRule of lReachableRules) {
-      lResultGraph = addReachabilityToGraph(
-        lResultGraph,
-        lRule,
-        lForwardMap,
-        lReverseMap,
-      );
+      addReachabilityToGraph(lResultGraph, lRule, lCSR);
     }
     return lResultGraph;
   }
