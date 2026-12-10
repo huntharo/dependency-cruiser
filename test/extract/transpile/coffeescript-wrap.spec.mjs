@@ -1,4 +1,5 @@
 import { equal } from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import normalizeNewline from "normalize-newline";
 import coffeescriptWrap from "#extract/transpile/coffeescript-wrap.mjs";
@@ -7,6 +8,20 @@ const wrap = coffeescriptWrap();
 const litWrap = coffeescriptWrap(true);
 
 describe("[I] coffeescript transpiler", () => {
+  it("does not leave Error.stackTraceLimit mutated to Infinity after loading coffeescript", () => {
+    const lStackTraceLimit = execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        'import "#extract/transpile/coffeescript-wrap.mjs"; process.stdout.write(String(Error.stackTraceLimit));',
+      ],
+      { encoding: "utf8" },
+    );
+
+    equal(lStackTraceLimit, "10");
+  });
+
   it("tells the coffeescript transpiler is available", () => {
     equal(wrap.isAvailable(), true);
   });
