@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import enhancedResolve from "enhanced-resolve";
+import WorkspaceCachedFileSystem from "./workspace-cached-file-system.mjs";
 import { scannableExtensions } from "#extract/transpile/meta.mjs";
 import {
   ruleSetHasDeprecationRule,
@@ -54,7 +55,12 @@ function getNonOverridableResolveOptions(pCacheDuration) {
     // file systems it's not sure we can use sync system calls
     // Also: passing a non-cached filesystem makes performance
     // worse.
-    fileSystem: new enhancedResolve.CachedInputFileSystem(fs, pCacheDuration),
+    fileSystem:
+      pCacheDuration > 0
+        ? new WorkspaceCachedFileSystem(fs)
+        : /* c8 ignore start */
+          new enhancedResolve.CachedInputFileSystem(fs, pCacheDuration),
+    /* c8 ignore stop */
     // our code depends on sync behavior, so having this
     // overridden is not an option
     useSyncFileSystemCalls: true,

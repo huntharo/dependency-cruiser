@@ -1,17 +1,22 @@
-import tryImport from "#utl/try-import.mjs";
+import tryRequire from "#utl/try-require.cjs";
 import meta from "#meta.cjs";
 
-const livescript = await tryImport(
-  "livescript",
-  meta.supportedTranspilers.livescript,
-);
+let gLivescript = null;
+
+function getLivescript() {
+  if (gLivescript === null) {
+    gLivescript = tryRequire(
+      "livescript",
+      meta.supportedTranspilers.livescript,
+    );
+  }
+  return gLivescript;
+}
 
 /* c8 ignore start */
 export default {
-  isAvailable: () => livescript !== false,
+  isAvailable: () => getLivescript() !== false,
 
-  version: () => `livescript@${livescript.VERSION}`,
-
-  transpile: (pSource) => livescript.compile(pSource),
+  transpile: (pSource) => getLivescript().compile(pSource),
 };
 /* c8 ignore stop */

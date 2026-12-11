@@ -8,6 +8,9 @@ import pathToPosix from "#utl/path-to-posix.mjs";
 const gResolvers = new Map();
 /** @type {Set<string>} */
 const gInitialized = new Set();
+/** @type {Map<string, Map<string, string | null>>} */
+const gResolutionCache = new Map();
+const UNRESOLVED_ERROR = Object.freeze(new Error("Can't resolve"));
 
 /**
  * Initializes a resolver for the given caching context if not already done
@@ -25,6 +28,7 @@ function init(pEHResolveOptions, pCachingContext) {
       pCachingContext,
       enhancedResolve.ResolverFactory.createResolver(pEHResolveOptions),
     );
+    gResolutionCache.set(pCachingContext, new Map());
     gInitialized.add(pCachingContext);
   }
 }
@@ -47,18 +51,38 @@ export function resolve(
 ) {
   init(pResolveOptions, pCachingContext);
 
-  return stripQueryParameters(
-    gResolvers.get(pCachingContext).resolveSync(
-      {},
-      // lookupStartPath
-      pathToPosix(pFileDirectory),
-      // request
-      pModuleName,
-    ),
-  );
+  const lDir = pathToPosix(pFileDirectory);
+  const lContextCache = gResolutionCache.get(pCachingContext);
+  const lCacheKey = `${lDir}\0${pModuleName}`;
+  const lCached = lContextCache.get(lCacheKey);
+
+  if (lCached !== undefined) {
+    if (lCached === null) {
+      throw UNRESOLVED_ERROR;
+    }
+    return lCached;
+  }
+
+  try {
+    const lResolved = stripQueryParameters(
+      gResolvers.get(pCachingContext).resolveSync(
+        {},
+        // lookupStartPath
+        lDir,
+        // request
+        pModuleName,
+      ),
+    );
+    lContextCache.set(lCacheKey, lResolved);
+    return lResolved;
+  } catch (pError) {
+    lContextCache.set(lCacheKey, null);
+    throw pError;
+  }
 }
 
 export function clearCache() {
   gInitialized.clear();
   gResolvers.clear();
+  gResolutionCache.clear();
 }

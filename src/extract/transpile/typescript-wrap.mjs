@@ -51,8 +51,6 @@ export default function typescriptWrap(pFlavor) {
   return {
     isAvailable: () => typescript !== false,
 
-    version: () => `typescript@${typescript.version}`,
-
     transpile: (pSource, pFileName, pTranspileOptions = {}) =>
       typescript.transpileModule(pSource, {
         ...(pTranspileOptions.tsConfig || {}),

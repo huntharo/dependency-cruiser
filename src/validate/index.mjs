@@ -7,62 +7,38 @@ import matchFolderRule from "./match-folder-dependency-rule.mjs";
  * @import { IValidationResult } from "./index.d.ts";
  */
 
-function compareSeverity(pFirst, pSecond) {
-  const lSeverity2Int = {
-    error: 1,
-    warn: 2,
-    info: 3,
-  };
+const SEVERITY_TO_INT = {
+  error: 1,
+  warn: 2,
+  info: 3,
+};
 
-  return lSeverity2Int[pFirst.severity] - lSeverity2Int[pSecond.severity];
-}
+const VALID_RESULT = Object.freeze({ valid: true });
 
-function validateAgainstAllowedRules(pRuleSet, pMatchModule, pFrom, pTo) {
-  const lFoundRuleViolations = [];
+/** @type {WeakMap<object, Map<object, { allowed: any[], forbidden: any[], required: any[] }>>} */
+const INTERESTING_RULES_CACHE = new WeakMap();
 
-  if (pRuleSet.allowed) {
-    const lInterestingAllowedRules = pRuleSet.allowed.filter(
-      pMatchModule.isInteresting,
-    );
-
-    if (
-      lInterestingAllowedRules.length > 0 &&
-      !lInterestingAllowedRules.some(pMatchModule.match(pFrom, pTo))
-    ) {
-      lFoundRuleViolations.push({
-        severity: pRuleSet.allowedSeverity,
-        name: "not-in-allowed",
-      });
-    }
-  }
-  return lFoundRuleViolations;
-}
-
-function validateAgainstForbiddenRules(pRuleSet, pMatchModule, pFrom, pTo) {
+function getInterestingRules(pRuleSet, pMatchModule) {
   pRuleSet.forbidden = pRuleSet.forbidden || [];
-
-  return pRuleSet.forbidden
-    .filter(pMatchModule.isInteresting)
-    .filter(pMatchModule.match(pFrom, pTo))
-    .map((pMatchedRule) => ({
-      severity: pMatchedRule.severity,
-      name: pMatchedRule.name,
-    }));
+  let lByMatcher = INTERESTING_RULES_CACHE.get(pRuleSet);
+  if (!lByMatcher) {
+    lByMatcher = new Map();
+    INTERESTING_RULES_CACHE.set(pRuleSet, lByMatcher);
+  }
+  let lEntry = lByMatcher.get(pMatchModule);
+  if (!lEntry) {
+    lEntry = {
+      allowed: (pRuleSet.allowed ?? []).filter(pMatchModule.isInteresting),
+      forbidden: pRuleSet.forbidden.filter(pMatchModule.isInteresting),
+      required: (pRuleSet.required ?? []).filter(pMatchModule.isInteresting),
+    };
+    lByMatcher.set(pMatchModule, lEntry);
+  }
+  return lEntry;
 }
 
-function validateAgainstRequiredRules(pRuleSet, pModule, pMatchModule) {
-  let lFoundRequiredRuleViolations = [];
-
-  if (pRuleSet?.required) {
-    lFoundRequiredRuleViolations = pRuleSet.required
-      .filter(pMatchModule.isInteresting)
-      .filter((pRule) => violatesRequiredRule(pRule, pModule))
-      .map((pMatchedRule) => ({
-        severity: pMatchedRule.severity,
-        name: pMatchedRule.name,
-      }));
-  }
-  return lFoundRequiredRuleViolations;
+function compareSeverity(pFirst, pSecond) {
+  return SEVERITY_TO_INT[pFirst.severity] - SEVERITY_TO_INT[pSecond.severity];
 }
 
 /**
@@ -74,25 +50,61 @@ function validateAgainstRequiredRules(pRuleSet, pModule, pMatchModule) {
  * @returns {IValidationResult}
  */
 function validateAgainstRules(pRuleSet, pFrom, pTo, pMatchModule) {
-  /** @type {IValidationResult} */
-  const lReturnValue = { valid: true };
+  const {
+    allowed: lAllowed,
+    forbidden: lForbidden,
+    required: lRequired,
+  } = getInterestingRules(pRuleSet, pMatchModule);
 
-  const lFoundRuleViolations = validateAgainstAllowedRules(
-    pRuleSet,
-    pMatchModule,
-    pFrom,
-    pTo,
-  )
-    .concat(validateAgainstForbiddenRules(pRuleSet, pMatchModule, pFrom, pTo))
-    .concat(validateAgainstRequiredRules(pRuleSet, pFrom, pMatchModule))
-    .sort(compareSeverity);
+  let lViolations = null;
+  const lMatcher =
+    lAllowed.length > 0 || lForbidden.length > 0
+      ? pMatchModule.match(pFrom, pTo)
+      : null;
 
-  lReturnValue.valid = lFoundRuleViolations.length === 0;
-  if (!lReturnValue.valid) {
-    lReturnValue.rules = lFoundRuleViolations;
+  if (lAllowed.length > 0 && !lAllowed.some(lMatcher)) {
+    lViolations = [
+      {
+        severity: pRuleSet.allowedSeverity,
+        name: "not-in-allowed",
+      },
+    ];
   }
-  return lReturnValue;
+
+  for (let lIndex = 0; lIndex < lForbidden.length; lIndex++) {
+    const lRule = lForbidden[lIndex];
+    if (lMatcher(lRule)) {
+      lViolations ??= [];
+      lViolations.push({
+        severity: lRule.severity,
+        name: lRule.name,
+      });
+    }
+  }
+
+  for (let lIndex = 0; lIndex < lRequired.length; lIndex++) {
+    const lRule = lRequired[lIndex];
+    if (violatesRequiredRule(lRule, pFrom)) {
+      lViolations ??= [];
+      lViolations.push({
+        severity: lRule.severity,
+        name: lRule.name,
+      });
+    }
+  }
+
+  if (!lViolations) {
+    return VALID_RESULT;
+  }
+  if (lViolations.length > 1) {
+    lViolations.sort(compareSeverity);
+  }
+  return {
+    valid: false,
+    rules: lViolations,
+  };
 }
+
 export function validateModule(pRuleSet, pModule) {
   return validateAgainstRules(pRuleSet, pModule, {}, matchModuleRule);
 }
