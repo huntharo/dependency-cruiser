@@ -74,19 +74,18 @@ export function matchesReachableRule(pRule, pModule) {
  * @returns {boolean}
  */
 export function matchesReachesRule(pRule, pModule) {
-  return (
-    Object.hasOwn(pRule?.to ?? {}, "reachable") &&
-    Object.hasOwn(pModule, "reaches") &&
-    // @ts-expect-error the 'hasOwn' above guarantees the .reaches exists
-    pModule.reaches.some(
-      (pReaches) =>
-        pReaches.asDefinedInRule === pRule.name &&
-        pReaches.modules.some(
-          (pReachesModule) =>
-            matchToModulePath(pRule, pReachesModule) &&
-            matchToModulePathNot(pRule, pReachesModule),
-        ),
-    )
+  if (!Object.hasOwn(pRule?.to ?? {}, "reachable") || !pModule.reaches) {
+    return false;
+  }
+  const lGroups = extractGroups(pRule.module ?? pRule.from, pModule.source);
+  return pModule.reaches.some(
+    (pReaches) =>
+      pReaches.asDefinedInRule === pRule.name &&
+      pReaches.modules.some(
+        (pReachedModule) =>
+          matchToModulePath(pRule, pReachedModule, lGroups) &&
+          matchToModulePathNot(pRule, pReachedModule, lGroups),
+      ),
   );
 }
 /**

@@ -15,6 +15,26 @@ describe("[E] main.cruise - reachable integration", () => {
     process.chdir(WORKING_DIRECTORY);
   });
 
+  for (const lRuleType of ["forbidden", "required"]) {
+    it(`uses source captures in a ${lRuleType} transitive reachability rule`, async () => {
+      process.chdir(join("test", "main", "__mocks__", "reachables"));
+      const lSource = { path: "^(src)/schema-declarations/naughty" };
+      const lRule = {
+        name: "schema-to-admin",
+        ...(lRuleType === "required" ? { module: lSource } : { from: lSource }),
+        to: { path: "^$1/db/admin", reachable: true },
+      };
+      const { output } = await cruise(["src"], {
+        validate: true,
+        ruleSet: { [lRuleType]: [lRule] },
+      });
+      const lSchema = output.modules.find(({ source }) =>
+        source.endsWith("naughty.info.js"),
+      );
+      deepEqual(lSchema.valid, lRuleType === "required");
+    });
+  }
+
   it("finds the dead wood and the stuff isolated from one 'forbidden' rule set", async () => {
     process.chdir(join("test", "main", "__mocks__", "reachables"));
     const lCruiseResult = await cruise(
