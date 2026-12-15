@@ -6,6 +6,49 @@ import focusOnMainDepthTwo from "./__fixtures__/focus/dependency-cruiser-focus-o
 import addFocus from "#graph-utl/add-focus.mjs";
 
 describe("[U] graph-utl/add-focus", () => {
+  it("includes neighbors two hops away even when a longer path is visited first", () => {
+    const lModules = [
+      {
+        source: "entry",
+        dependencies: [{ resolved: "detour" }, { resolved: "shared" }],
+      },
+      { source: "detour", dependencies: [{ resolved: "shared" }] },
+      { source: "shared", dependencies: [{ resolved: "leaf" }] },
+      { source: "leaf", dependencies: [] },
+    ];
+    deepEqual(
+      addFocus(lModules, { path: "^entry$", depth: 2 }).map(
+        ({ source }) => source,
+      ),
+      ["entry", "detour", "shared", "leaf"],
+    );
+  });
+  it("includes dependents two hops away even when a longer path is visited first", () => {
+    const lModules = [
+      { source: "entry", dependents: ["detour", "shared"], dependencies: [] },
+      {
+        source: "detour",
+        dependents: ["shared"],
+        dependencies: [{ resolved: "entry" }],
+      },
+      {
+        source: "shared",
+        dependents: ["leaf"],
+        dependencies: [{ resolved: "entry" }, { resolved: "detour" }],
+      },
+      {
+        source: "leaf",
+        dependents: [],
+        dependencies: [{ resolved: "shared" }],
+      },
+    ];
+    deepEqual(
+      addFocus(lModules, { path: "^entry$", depth: 2 }).map(
+        ({ source }) => source,
+      ),
+      ["entry", "detour", "shared", "leaf"],
+    );
+  });
   it("returns the input modules when there's no pattern", () => {
     deepEqual(addFocus($input), $input);
   });

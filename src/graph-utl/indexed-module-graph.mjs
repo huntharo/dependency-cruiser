@@ -59,91 +59,56 @@ export default class IndexedModuleGraph {
   }
 
   /**
-   * @param {string} pName - the name of the module to find transitive dependents of.
-   * @param {number} pMaxDepth - the maximum depth to search for dependents.
-   *                  Defaults to 0 (no maximum). To only get direct dependents.
-   *                  specify 1. To get dependents of these dependents as well
-   *                  specify 2 - etc.
-   * @param {number} pDepth - technical parameter - best to leave out of direct calls
-   * @param {Set<string>} pVisited - technical parameter - best to leave out of direct calls
-   * @returns {Array<string>}
+   * @param {string} pName
+   * @param {number} pMaxDepth
+   * @param {(pVertex: IVertex) => string[]} pNeighbors
+   * @returns {string[]}
    */
-  // eslint-disable-next-line complexity
-  findTransitiveDependents(
-    pName,
-    pMaxDepth = 0,
-    pDepth = 0,
-    pVisited = new Set(),
-  ) {
-    /** @type {string[]} */
-    let lReturnValue = [];
-    const lModule = this.#indexedGraph.get(pName);
+  #findTransitiveNeighbors(pName, pMaxDepth, pNeighbors) {
+    if (!this.#indexedGraph.has(pName)) {
+      return [];
+    }
+    const lVisited = new Set([pName]);
+    const lMaxDepth = pMaxDepth || Infinity;
+    let lLayer = [pName];
 
-    if (lModule && (!pMaxDepth || pDepth <= pMaxDepth)) {
-      const lDependents = lModule.dependents || [];
-      const lVisited = pVisited.add(pName);
-
-      // @TODO this works for modules, but not for folders yet
-      if (lDependents.length > 0) {
-        for (const lDependent of lDependents) {
-          // eslint-disable-next-line max-depth
-          if (!lVisited.has(lDependent)) {
-            this.findTransitiveDependents(
-              lDependent,
-              pMaxDepth,
-              pDepth + 1,
-              lVisited,
-            );
+    for (let lDepth = 0; lLayer.length > 0 && lDepth < lMaxDepth; lDepth++) {
+      const lNextLayer = [];
+      for (const lName of lLayer) {
+        for (const lNeighbor of pNeighbors(this.#indexedGraph.get(lName))) {
+          if (!lVisited.has(lNeighbor) && this.#indexedGraph.has(lNeighbor)) {
+            lVisited.add(lNeighbor);
+            lNextLayer.push(lNeighbor);
           }
         }
       }
-      lReturnValue = Array.from(lVisited);
+      lLayer = lNextLayer;
     }
-    return lReturnValue;
+    return Array.from(lVisited);
   }
 
   /**
-   * @param {string} pName - the name of the module to find transitive dependencies of.
-   * @param {number} pMaxDepth - the maximum depth to search for dependencies
-   *                  Defaults to 0 (no maximum). To only get direct dependencies.
-   *                  specify 1. To get dependencies of these dependencies as well
-   *                  specify 2 - etc.
-   * @param {number} pDepth - technical parameter - best to leave out of direct calls
-   * @param {Set<string>} pVisited - technical parameter - best to leave out of direct calls
-   * @returns {Array<string>}
+   * @param {string} pName - starting module
+   * @param {number} pMaxDepth - maximum distance, or zero for all dependents
+   * @returns {string[]}
    */
-  findTransitiveDependencies(
-    pName,
-    pMaxDepth = 0,
-    pDepth = 0,
-    pVisited = new Set(),
-  ) {
-    /** @type {string[]} */
-    let lReturnValue = [];
-    /** @type {IVertex} */
-    const lModule = this.#indexedGraph.get(pName);
+  findTransitiveDependents(pName, pMaxDepth = 0) {
+    return this.#findTransitiveNeighbors(
+      pName,
+      pMaxDepth,
+      (pModule) => pModule.dependents ?? [],
+    );
+  }
 
-    if (lModule && (!pMaxDepth || pDepth <= pMaxDepth)) {
-      const lDependencies = lModule.dependencies;
-      const lVisited = pVisited.add(pName);
-
-      if (lDependencies.length > 0) {
-        // eslint-disable-next-line budapestian/local-variable-pattern
-        for (const { name } of lDependencies) {
-          // eslint-disable-next-line max-depth
-          if (!lVisited.has(name)) {
-            this.findTransitiveDependencies(
-              name,
-              pMaxDepth,
-              pDepth + 1,
-              lVisited,
-            );
-          }
-        }
-      }
-      lReturnValue = Array.from(lVisited);
-    }
-    return lReturnValue;
+  /**
+   * @param {string} pName - starting module
+   * @param {number} pMaxDepth - maximum distance, or zero for all dependencies
+   * @returns {string[]}
+   */
+  findTransitiveDependencies(pName, pMaxDepth = 0) {
+    return this.#findTransitiveNeighbors(pName, pMaxDepth, (pModule) =>
+      pModule.dependencies.map(({ name }) => name),
+    );
   }
 
   /**
