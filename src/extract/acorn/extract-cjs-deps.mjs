@@ -68,6 +68,29 @@ function pushRequireCallsToDependencies(
   };
 }
 
+export function getCommonJSVisitors(
+  pDependencies,
+  pModuleSystem,
+  pExoticRequireStrings,
+  pDetectProcessBuiltinModuleCalls,
+) {
+  const lRequireStrings = ["require"]
+    .concat(
+      pDetectProcessBuiltinModuleCalls
+        ? ["process.getBuiltinModule", "globalThis.process.getBuiltinModule"]
+        : [],
+    )
+    .concat(pExoticRequireStrings);
+
+  return {
+    CallExpression: pushRequireCallsToDependencies(
+      pDependencies,
+      pModuleSystem,
+      lRequireStrings,
+    ),
+  };
+}
+
 // eslint-disable-next-line max-params
 export default function extractCommonJSDependencies(
   pAST,
@@ -86,23 +109,14 @@ export default function extractCommonJSDependencies(
   //   globalThis.process.getBuiltinModule('path')
   // as well as renamed requires/ require wrappers
   // as passed in pExoticRequireStrings ("need", "window.require")
-  const lRequireStrings = ["require"]
-    .concat(
-      pDetectProcessBuiltinModuleCalls
-        ? ["process.getBuiltinModule", "globalThis.process.getBuiltinModule"]
-        : [],
-    )
-    .concat(pExoticRequireStrings);
-
   walk_simple(
     pAST,
-    {
-      CallExpression: pushRequireCallsToDependencies(
-        pDependencies,
-        pModuleSystem,
-        lRequireStrings,
-      ),
-    },
+    getCommonJSVisitors(
+      pDependencies,
+      pModuleSystem,
+      pExoticRequireStrings,
+      pDetectProcessBuiltinModuleCalls,
+    ),
     // see https://github.com/acornjs/acorn/issues/746
     walk_base,
   );

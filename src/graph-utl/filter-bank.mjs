@@ -84,7 +84,7 @@ function tagHighlight(pModules, pHighlightFilter) {
 
 export function applyFilters(pModules, pFilters) {
   if (pFilters) {
-    let lReturnValue = structuredClone(pModules);
+    let lReturnValue = pModules;
 
     if (pFilters.exclude) {
       lReturnValue = exclude(lReturnValue, pFilters.exclude);

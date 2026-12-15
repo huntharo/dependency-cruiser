@@ -309,15 +309,6 @@
   },
   {
     "type": "module",
-    "from": "src/utl/try-require.cjs",
-    "to": "src/utl/try-require.cjs",
-    "rule": {
-      "severity": "info",
-      "name": "utl-module-not-shared-enough"
-    }
-  },
-  {
-    "type": "module",
     "from": "src/utl/wrap-and-indent.mjs",
     "to": "src/utl/wrap-and-indent.mjs",
     "rule": {

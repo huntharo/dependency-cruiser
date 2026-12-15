@@ -37,12 +37,19 @@ function addCheckSumToModule(pBaseDirectory) {
  * @returns {IRevisionChange[]}
  */
 function refreshChanges(pChanges, pModules) {
+  if (pChanges.length === 0) {
+    return pChanges;
+  }
+  /** @type {Map<string, string | undefined>} */
+  const lModuleChecksums = new Map();
+  for (const lModule of pModules) {
+    lModuleChecksums.set(lModule.source, lModule.checksum);
+  }
   return pChanges.filter(
     (pChange) =>
-      !pModules.some(
-        (pModule) =>
-          pModule.source === pChange.name &&
-          pModule.checksum === pChange.checksum,
+      !(
+        lModuleChecksums.has(pChange.name) &&
+        lModuleChecksums.get(pChange.name) === pChange.checksum
       ),
   );
 }

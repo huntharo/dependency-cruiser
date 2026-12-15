@@ -34,12 +34,18 @@ function isEmpty(pObject) {
   );
 }
 
-const { lCompiler: vueTemplateCompiler, lIsVue3: isVue3 } =
-  getVueTemplateCompiler();
+let gVueCompiler = null;
+
+function getLoadedVueCompiler() {
+  if (gVueCompiler === null) {
+    gVueCompiler = getVueTemplateCompiler();
+  }
+  return gVueCompiler;
+}
 
 // eslint-disable-next-line complexity
-function vue3Transpile(pSource) {
-  const lParsedComponent = vueTemplateCompiler.parse(pSource);
+function vue3Transpile(pCompiler, pSource) {
+  const lParsedComponent = pCompiler.parse(pSource);
   const lErrors = lParsedComponent?.errors;
 
   if (!isEmpty(lErrors)) {
@@ -57,8 +63,8 @@ function vue3Transpile(pSource) {
   return lScriptContent || lScriptSetupContent;
 }
 
-function vue2Transpile(pSource) {
-  const lParsedComponent = vueTemplateCompiler.parseComponent(pSource);
+function vue2Transpile(pCompiler, pSource) {
+  const lParsedComponent = pCompiler.parseComponent(pSource);
   const lScriptContent = lParsedComponent?.script?.content ?? "";
   const lScriptSetupContent = lParsedComponent?.scriptSetup?.content ?? "";
 
@@ -70,11 +76,11 @@ function vue2Transpile(pSource) {
 }
 
 module.exports = {
-  isAvailable: () => vueTemplateCompiler !== false,
-  version: () =>
-    vueTemplateCompiler.version
-      ? `@vue/compiler-sfc@${vueTemplateCompiler.version}`
-      : "vue-template-compiler",
-  transpile: (pSource) =>
-    isVue3 ? vue3Transpile(pSource) : vue2Transpile(pSource),
+  isAvailable: () => getLoadedVueCompiler().lCompiler !== false,
+  transpile: (pSource) => {
+    const { lCompiler, lIsVue3 } = getLoadedVueCompiler();
+    return lIsVue3
+      ? vue3Transpile(lCompiler, pSource)
+      : vue2Transpile(lCompiler, pSource);
+  },
 };

@@ -1,39 +1,22 @@
 /* eslint security/detect-object-injection : 0*/
-import {
-  isAvailable as swcIsAvailable,
-  version as swcVersion,
-} from "../swc/parse.mjs";
-import tryImportAvailable from "./try-import-available.mjs";
-import javascriptWrap from "./javascript-wrap.mjs";
-import babelWrap from "./babel-wrap.mjs";
-import coffeeScriptWrapFunction from "./coffeescript-wrap.mjs";
-import livescriptWrap from "./livescript-wrap.mjs";
-import svelteWrapFunction from "./svelte-wrap.mjs";
-import typescriptWrapFunction from "./typescript-wrap.mjs";
-import vueTemplateWrap from "./vue-template-wrap.cjs";
+import { getAvailableVersion } from "./try-import-available.mjs";
 import meta from "#meta.cjs";
 
 /**
  * @import { IAvailableTranspiler } from "../../../types/dependency-cruiser.mjs";
  */
 
-const swcWrap = {
-  isAvailable: () => swcIsAvailable(),
-  version: () => swcVersion(),
-};
-const coffeeScriptWrap = coffeeScriptWrapFunction(false);
-const svelteWrap = svelteWrapFunction(javascriptWrap);
-const typescriptWrap = typescriptWrapFunction("esm");
+const FIRST_NATIVE_TYPESCRIPT_MAJOR_VERSION = 7;
 
-function gotCoffee() {
+function getCoffeeVersion() {
   return (
-    tryImportAvailable(
+    getAvailableVersion(
       "coffeescript",
       meta.supportedTranspilers.coffeescript,
       /* c8 ignore start */
     ) ||
     // fallback for ancient versions of the coffeescript compilers
-    tryImportAvailable(
+    getAvailableVersion(
       "coffee-script",
       meta.supportedTranspilers["coffee-script"],
     )
@@ -41,44 +24,89 @@ function gotCoffee() {
   );
 }
 
-const TRANSPILER2AVAILABLE = {
-  babel: tryImportAvailable("@babel/core", meta.supportedTranspilers.babel),
-  javascript: true,
-  "coffee-script": gotCoffee(),
-  coffeescript: gotCoffee(),
-  livescript: tryImportAvailable(
+async function getTypeScriptVersion() {
+  const lVersion = getAvailableVersion(
+    "typescript",
+    meta.supportedTranspilers.typescript,
+  );
+  /* c8 ignore start */
+  if (
+    lVersion &&
+    Number.parseInt(lVersion, 10) >= FIRST_NATIVE_TYPESCRIPT_MAJOR_VERSION
+  ) {
+    // For typescript >=7 being installed isn't enough - the native compiler
+    // binary needs to be able to run as well.
+    const { default: lTypeScriptFacade } =
+      await import("#utl/typescript-facade.mjs");
+    return lTypeScriptFacade !== false ? lTypeScriptFacade.version : false;
+  }
+  /* c8 ignore stop */
+  return lVersion;
+}
+
+const COFFEE_VERSION = getCoffeeVersion();
+const TYPESCRIPT_VERSION = await getTypeScriptVersion();
+const VUE2_VERSION = getAvailableVersion(
+  "vue-template-compiler",
+  meta.supportedTranspilers["vue-template-compiler"],
+);
+const VUE3_VERSION = getAvailableVersion(
+  "@vue/compiler-sfc",
+  meta.supportedTranspilers["@vue/compiler-sfc"],
+);
+
+const TRANSPILER2VERSION = {
+  javascript: `acorn@${getAvailableVersion("acorn")}`,
+  babel: getAvailableVersion("@babel/core", meta.supportedTranspilers.babel),
+  "coffee-script": COFFEE_VERSION,
+  coffeescript: COFFEE_VERSION,
+  livescript: getAvailableVersion(
     "livescript",
     meta.supportedTranspilers.livescript,
   ),
-  svelte: tryImportAvailable(
+  svelte: getAvailableVersion(
     "svelte/compiler",
     meta.supportedTranspilers.svelte,
   ),
-  swc: tryImportAvailable("@swc/core", meta.supportedTranspilers.swc),
-  // not tryImportAvailable as for typescript >=7 being installed isn't
-  // enough - the native compiler needs to be able to run as well
-  typescript: typescriptWrap.isAvailable(),
-  "vue-template-compiler": tryImportAvailable(
-    "vue-template-compiler",
-    meta.supportedTranspilers["vue-template-compiler"],
-  ),
-  "@vue/compiler-sfc": tryImportAvailable(
-    "@vue/compiler-sfc",
-    meta.supportedTranspilers["@vue/compiler-sfc"],
-  ),
+  swc: getAvailableVersion("@swc/core", meta.supportedTranspilers.swc),
+  typescript: TYPESCRIPT_VERSION,
+  "vue-template-compiler": VUE2_VERSION,
+  "@vue/compiler-sfc": VUE3_VERSION,
 };
 
-const TRANSPILER2WRAPPER = {
-  babel: babelWrap,
-  javascript: javascriptWrap,
-  "coffee-script": coffeeScriptWrap,
-  coffeescript: coffeeScriptWrap,
-  livescript: livescriptWrap,
-  svelte: svelteWrap,
-  swc: swcWrap,
-  typescript: typescriptWrap,
-  "vue-template-compiler": vueTemplateWrap,
-  "@vue/compiler-sfc": vueTemplateWrap,
+const TRANSPILER2AVAILABLE = {
+  babel: Boolean(TRANSPILER2VERSION.babel),
+  javascript: true,
+  "coffee-script": Boolean(COFFEE_VERSION),
+  coffeescript: Boolean(COFFEE_VERSION),
+  livescript: Boolean(TRANSPILER2VERSION.livescript),
+  svelte: Boolean(TRANSPILER2VERSION.svelte),
+  swc: Boolean(TRANSPILER2VERSION.swc),
+  typescript: Boolean(TYPESCRIPT_VERSION),
+  "vue-template-compiler": Boolean(VUE2_VERSION),
+  "@vue/compiler-sfc": Boolean(VUE3_VERSION),
+};
+
+function getVueCurrentVersion() {
+  if (VUE2_VERSION) {
+    return "vue-template-compiler";
+  }
+  /* c8 ignore start */
+  if (VUE3_VERSION) {
+    return `@vue/compiler-sfc@${VUE3_VERSION}`;
+  }
+  return "-";
+  /* c8 ignore stop */
+}
+
+const TRANSPILER2PACKAGE_PREFIX = {
+  babel: "@babel/core",
+  "coffee-script": "coffeescript",
+  coffeescript: "coffeescript",
+  livescript: "livescript",
+  svelte: "svelte/compiler",
+  swc: "@swc/core",
+  typescript: "typescript",
 };
 
 export const EXTENSION2AVAILABLE = new Map([
@@ -100,11 +128,11 @@ export const EXTENSION2AVAILABLE = new Map([
   ],
   [".svelte", TRANSPILER2AVAILABLE.svelte],
   [".ls", TRANSPILER2AVAILABLE.livescript],
-  [".coffee", gotCoffee()],
-  [".litcoffee", gotCoffee()],
-  [".coffee.md", gotCoffee()],
-  [".csx", gotCoffee()],
-  [".cjsx", gotCoffee()],
+  [".coffee", TRANSPILER2AVAILABLE.coffeescript],
+  [".litcoffee", TRANSPILER2AVAILABLE.coffeescript],
+  [".coffee.md", TRANSPILER2AVAILABLE.coffeescript],
+  [".csx", TRANSPILER2AVAILABLE.coffeescript],
+  [".cjsx", TRANSPILER2AVAILABLE.coffeescript],
 ]);
 
 const EXTENSIONS_PER_PARSER = {
@@ -147,8 +175,19 @@ export const allExtensions = Array.from(EXTENSION2AVAILABLE.keys()).map(
 );
 
 function getCurrentVersion(pTranspiler) {
-  const lTranspiler = TRANSPILER2WRAPPER[pTranspiler];
-  return lTranspiler.isAvailable() ? lTranspiler.version() : "-";
+  if (pTranspiler === "javascript") {
+    return TRANSPILER2VERSION.javascript;
+  }
+  if (
+    pTranspiler === "vue-template-compiler" ||
+    pTranspiler === "@vue/compiler-sfc"
+  ) {
+    return getVueCurrentVersion();
+  }
+  const lVersion = TRANSPILER2VERSION[pTranspiler];
+  return lVersion
+    ? `${TRANSPILER2PACKAGE_PREFIX[pTranspiler]}@${lVersion}`
+    : "-";
 }
 
 /**

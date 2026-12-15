@@ -5,6 +5,10 @@ import {
   shouldUse as tscShouldUse,
 } from "./tsc/extract.mjs";
 import {
+  extractPostCompilation as tscExtractPostCompilation,
+  shouldUseFastPostCompilation as tscShouldUseFastPostCompilation,
+} from "./tsc/extract-post-compilation.mjs";
+import {
   extract as swcExtract,
   shouldUse as swcShouldUse,
 } from "./swc/extract.mjs";
@@ -25,9 +29,17 @@ function extractWithTsc(pCruiseOptions, pFileName, pTranspileOptions) {
   let lDependencies = tscExtract(pCruiseOptions, pFileName, pTranspileOptions);
 
   if (pCruiseOptions.tsPreCompilationDeps === "specify") {
+    const lPostCompilationDeps = tscShouldUseFastPostCompilation(
+      pCruiseOptions,
+      pFileName,
+      pTranspileOptions,
+    )
+      ? tscExtractPostCompilation(pCruiseOptions, pFileName, pTranspileOptions)
+      : acornExtract(pCruiseOptions, pFileName, pTranspileOptions);
+
     lDependencies = detectPreCompilationNess(
       lDependencies,
-      acornExtract(pCruiseOptions, pFileName, pTranspileOptions),
+      lPostCompilationDeps,
     );
   }
   return lDependencies;
@@ -36,15 +48,28 @@ function extractWithTsc(pCruiseOptions, pFileName, pTranspileOptions) {
 /**
  * @param {IStrictCruiseOptions} pCruiseOptions
  * @param {string} pFileName
+ * @param {any} pTranspileOptions
  * @returns {(IStrictCruiseOptions, string, any) => IDependency[]}
  */
-function determineExtractionFunction(pCruiseOptions, pFileName) {
+function determineExtractionFunction(
+  pCruiseOptions,
+  pFileName,
+  pTranspileOptions,
+) {
   let lExtractionFunction = acornExtract;
 
   if (tscShouldUse(pCruiseOptions, pFileName)) {
     lExtractionFunction = extractWithTsc;
   } else if (swcShouldUse(pCruiseOptions, pFileName)) {
     lExtractionFunction = swcExtract;
+  } else if (
+    tscShouldUseFastPostCompilation(
+      pCruiseOptions,
+      pFileName,
+      pTranspileOptions,
+    )
+  ) {
+    lExtractionFunction = tscExtractPostCompilation;
   }
 
   return lExtractionFunction;
@@ -64,6 +89,7 @@ function extractDependencies(pCruiseOptions, pFileName, pTranspileOptions) {
     const lExtractionFunction = determineExtractionFunction(
       pCruiseOptions,
       pFileName,
+      pTranspileOptions,
     );
     lDependencies = lExtractionFunction(
       pCruiseOptions,

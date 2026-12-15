@@ -1,26 +1,34 @@
 /* eslint-disable no-inline-comments */
 import preProcess from "./svelte-preprocess.mjs";
-import tryImport from "#utl/try-import.mjs";
+import tryRequire from "#utl/try-require.cjs";
 import meta from "#meta.cjs";
 
-const { compile, VERSION } = await tryImport(
-  "svelte/compiler",
-  meta.supportedTranspilers.svelte,
-);
-/* c8 ignore next */
-const MAJOR_VERSION = VERSION ? Number(VERSION.split(".")[0]) : 0;
+const SVELTE_NATIVE_TS_MAJOR_VERSION = 5;
+
+let gSvelte = null;
+
+function getSvelte() {
+  if (gSvelte === null) {
+    gSvelte = tryRequire("svelte/compiler", meta.supportedTranspilers.svelte);
+  }
+  return gSvelte;
+}
 
 function getTranspiler(pTranspilerWrapper) {
   return (pSource, _pFileName, pTranspilerOptions) => {
+    const lSvelte = getSvelte();
+    /* c8 ignore next */
+    const lMajorVersion = lSvelte.VERSION
+      ? Number(lSvelte.VERSION.split(".")[0])
+      : 0;
     // svelte 5 natively supports typescript directly, without
     // the need for preprocessing.
     const lPreProcessedSource =
-      // eslint-disable-next-line no-magic-numbers
-      MAJOR_VERSION < 5
+      lMajorVersion < SVELTE_NATIVE_TS_MAJOR_VERSION
         ? /* c8 ignore next */
           preProcess(pSource, pTranspilerWrapper, pTranspilerOptions)
         : pSource;
-    return compileWithAsyncFallback(lPreProcessedSource);
+    return compileWithAsyncFallback(lSvelte.compile, lPreProcessedSource);
   };
 }
 
@@ -31,19 +39,20 @@ function getTranspiler(pTranspilerWrapper) {
  * the output of every other component stays exactly what it was, and retry
  * with the option only when svelte reports the `experimental_async` error.
  *
+ * @param {Function} pCompile
  * @param {string} pSource
  * @returns {string}
  */
-function compileWithAsyncFallback(pSource) {
+function compileWithAsyncFallback(pCompile, pSource) {
   try {
     // in svelte 5 one must provide the second argument
     // lest it throws because it's accessing a property
     // in it. In svelte 4 (which also takes compiler
     // options there) this isn't necessary.
-    return compile(pSource, {}).js.code;
+    return pCompile(pSource, {}).js.code;
   } catch (pError) {
     if (pError?.code === "experimental_async") {
-      return compile(pSource, { experimental: { async: true } }).js.code;
+      return pCompile(pSource, { experimental: { async: true } }).js.code;
     }
     throw pError;
   }
@@ -51,8 +60,7 @@ function compileWithAsyncFallback(pSource) {
 
 export default function svelteWrap(pTranspilerWrapper) {
   return {
-    isAvailable: () => Boolean(compile),
-    version: () => `svelte/compiler@${VERSION}`,
+    isAvailable: () => Boolean(getSvelte()?.compile),
     transpile: getTranspiler(pTranspilerWrapper),
   };
 }

@@ -22,10 +22,10 @@ function getVersion(pModuleName) {
   return lManifest.version;
 }
 
-export default function tryImportAvailable(pModuleName, pSemanticVersion) {
+export function getAvailableVersion(pModuleName, pSemanticVersion) {
   try {
+    const lVersion = getVersion(pModuleName);
     if (pSemanticVersion) {
-      const lVersion = getVersion(pModuleName);
       const lCoerced = coerce(lVersion);
       if (
         lVersion &&
@@ -37,6 +37,18 @@ export default function tryImportAvailable(pModuleName, pSemanticVersion) {
     }
     // of course we'd love to use something like import.meta.resolve, but
     // that's _experimental_, so ¯\_(ツ)_/¯
+    require.resolve(pModuleName);
+    return lVersion;
+  } catch {
+    return false;
+  }
+}
+
+export default function tryImportAvailable(pModuleName, pSemanticVersion) {
+  if (pSemanticVersion) {
+    return Boolean(getAvailableVersion(pModuleName, pSemanticVersion));
+  }
+  try {
     return Boolean(require.resolve(pModuleName));
   } catch {
     return false;

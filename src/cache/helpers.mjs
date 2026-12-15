@@ -12,16 +12,13 @@ import { filenameMatchesPattern } from "#graph-utl/match-facade.mjs";
  */
 
 /**
- * @param {string} pString
+ * @param {string | Buffer} pData
  * @returns {string}
  */
-function hash(pString) {
-  return createHash("sha1").update(pString).digest("base64");
+function hash(pData) {
+  return createHash("sha1").update(pData).digest("base64");
 }
 
-// We should clear this cache when we're done with it (typically: after a cruise
-// is done). Not a big issue for cli use, though, might become one for repeated
-// runs in a long running process (e.g. when used as a library).
 /** @type {Map<string, string>} */
 const HASHES_CACHE = new Map();
 
@@ -43,7 +40,7 @@ export function getFileHashSync(pFileName) {
   }
   let lHashedFileName = "file not found";
   try {
-    lHashedFileName = hash(readFileSync(pFileName, "utf8"));
+    lHashedFileName = hash(readFileSync(pFileName));
   } catch {
     // will return "file not found" as per default
   }

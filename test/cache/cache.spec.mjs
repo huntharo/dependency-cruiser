@@ -684,4 +684,57 @@ describe("[I] cache/cache - compression", () => {
     const lCacheContents = JSON.parse(lCacheContentsString);
     deepEqual(lCacheContents, lCacheFolderContent);
   });
+
+  it("streams large module lists (>64 KiB) byte-for-byte identically with and without compression", async () => {
+    const lLargeModules = Array.from({ length: 1000 }, (_pUnused, pIndex) => ({
+      source: `src/module-${pIndex}.mjs`,
+      dependencies: [
+        {
+          resolved: `src/module-${pIndex + 1}.mjs`,
+          coreModule: false,
+          followable: true,
+          couldNotResolve: false,
+          dependencyTypes: ["local"],
+          module: `./module-${pIndex + 1}.mjs`,
+          moduleSystem: "es6",
+          dynamic: false,
+          exoticallyRequired: false,
+          matchesDoNotFollow: false,
+          circular: false,
+          valid: true,
+        },
+      ],
+      dependents: [],
+      orphan: false,
+      valid: true,
+    }));
+    const lLargeContent = {
+      modules: lLargeModules,
+      summary: { optionsUsed: {} },
+      ignoredUndefined: undefined,
+      revisionData: { SHA1: "large-sha", changes: [] },
+    };
+    const lExpectedJson = JSON.stringify(lLargeContent);
+
+    const lUncompressedFolder = join(
+      OUTPUTS_FOLDER,
+      "stream-large-uncompressed",
+    );
+    const lUncompressedCache = new Cache("metadata", false);
+    await lUncompressedCache.write(lUncompressedFolder, lLargeContent);
+    equal(
+      readFileSync(join(lUncompressedFolder, "cache.json"), "utf8"),
+      lExpectedJson,
+    );
+
+    const lCompressedFolder = join(OUTPUTS_FOLDER, "stream-large-compressed");
+    const lCompressedCache = new Cache("metadata", true);
+    await lCompressedCache.write(lCompressedFolder, lLargeContent);
+    equal(
+      brotliDecompressSync(
+        readFileSync(join(lCompressedFolder, "cache.json")),
+      ).toString("utf8"),
+      lExpectedJson,
+    );
+  });
 });

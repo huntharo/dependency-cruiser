@@ -29,7 +29,7 @@ function pushImportNodeValue(pDependencies) {
   };
 }
 
-export default function extractES6Dependencies(pAST, pDependencies) {
+export function getES6Visitors(pDependencies) {
   function pushImportSourceValue(pNode) {
     if (pNode.source && pNode.source.value) {
       pDependencies.push({
@@ -53,14 +53,18 @@ export default function extractES6Dependencies(pAST, pDependencies) {
     }
   }
 
+  return {
+    ImportDeclaration: pushImportSourceValue,
+    ImportExpression: pushImportNodeValue(pDependencies),
+    ExportAllDeclaration: pushExportSourceValue,
+    ExportNamedDeclaration: pushExportSourceValue,
+  };
+}
+
+export default function extractES6Dependencies(pAST, pDependencies) {
   walk_simple(
     pAST,
-    {
-      ImportDeclaration: pushImportSourceValue,
-      ImportExpression: pushImportNodeValue(pDependencies),
-      ExportAllDeclaration: pushExportSourceValue,
-      ExportNamedDeclaration: pushExportSourceValue,
-    },
+    getES6Visitors(pDependencies),
     // see https://github.com/acornjs/acorn/issues/746
     walk_base,
   );

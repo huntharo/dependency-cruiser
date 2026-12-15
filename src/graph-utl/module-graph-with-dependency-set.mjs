@@ -1,24 +1,42 @@
 export default class ModuleGraphWithDependencySet {
   /** @type {Map<string, string[]>} */
   #dependentsByTarget;
+
   /**
-   * Creates a module graph optimized for querying dependents
+   * Creates a module graph optimized for querying dependents without allocating
+   * a per-module Set for target deduplication.
+   *
    * @class
    * @param {import("../../types/dependency-cruiser.mjs").IModule[]} pModules
    */
   constructor(pModules) {
+    /** @type {Map<string, number>} */
+    const lTargetToId = new Map();
+    /** @type {string[][]} */
+    const lDependentsById = [];
+    /** @type {number[]} */
+    const lLastSeenBySource = [];
     this.#dependentsByTarget = new Map();
-    for (const lModule of pModules) {
-      const lSeenTargets = new Set();
-      for (const lDependency of lModule.dependencies) {
-        if (!lSeenTargets.has(lDependency.resolved)) {
-          lSeenTargets.add(lDependency.resolved);
-          let lDependents = this.#dependentsByTarget.get(lDependency.resolved);
-          if (!lDependents) {
-            lDependents = [];
-            this.#dependentsByTarget.set(lDependency.resolved, lDependents);
-          }
-          lDependents.push(lModule.source);
+
+    for (let lSourceIdx = 0; lSourceIdx < pModules.length; lSourceIdx++) {
+      const lModule = pModules[lSourceIdx];
+      const lSourceName = lModule.source;
+      const lDeps = lModule.dependencies;
+
+      for (let lDepIdx = 0; lDepIdx < lDeps.length; lDepIdx++) {
+        const lTarget = lDeps[lDepIdx].resolved;
+        let lTargetId = lTargetToId.get(lTarget);
+
+        if (lTargetId === undefined) {
+          lTargetId = lDependentsById.length;
+          lTargetToId.set(lTarget, lTargetId);
+          const lList = [lSourceName];
+          lDependentsById.push(lList);
+          this.#dependentsByTarget.set(lTarget, lList);
+          lLastSeenBySource.push(lSourceIdx);
+        } else if (lLastSeenBySource[lTargetId] !== lSourceIdx) {
+          lLastSeenBySource[lTargetId] = lSourceIdx;
+          lDependentsById[lTargetId].push(lSourceName);
         }
       }
     }

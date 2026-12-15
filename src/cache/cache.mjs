@@ -1,10 +1,13 @@
 // @ts-check
 import { createHash } from "node:crypto";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { readFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
-  brotliCompressSync,
   brotliDecompressSync,
+  createBrotliCompress,
   constants as zlibConstants,
 } from "node:zlib";
 import { optionsAreCompatible } from "./options-compatible.mjs";
@@ -32,6 +35,7 @@ import { bus } from "#utl/bus.mjs";
  */
 
 const CACHE_FILE_NAME = "cache.json";
+const JSON_CHUNK_SIZE = 65536;
 const EMPTY_CACHE = {
   modules: [],
   summary: {
@@ -120,6 +124,54 @@ function getNewlyAddedRevisionChanges(
   return pCurrentChanges.filter(
     (pChange) => pChange.type === "added" && !lPriorAdded.has(pChange.name),
   );
+}
+
+/**
+ * Streams a cruise result object as compact JSON in ~64 KiB string chunks so
+ * large module graphs do not allocate a single monolithic UTF-16 string in V8
+ * heap before writing or compressing.
+ *
+ * @param {any} pObject
+ * @yields {string}
+ * @returns {Generator<string, void, void>}
+ */
+function* generateJsonChunks(pObject) {
+  if (!Array.isArray(pObject?.modules)) {
+    yield JSON.stringify(pObject);
+    return;
+  }
+
+  let lBuffer = "{";
+  let lFirstKey = true;
+
+  for (const [lKey, lValue] of Object.entries(pObject)) {
+    if (lValue !== undefined) {
+      if (!lFirstKey) {
+        lBuffer += ",";
+      }
+      lFirstKey = false;
+      lBuffer += `${JSON.stringify(lKey)}:`;
+
+      if (lKey === "modules") {
+        lBuffer += "[";
+        for (let lIndex = 0; lIndex < lValue.length; lIndex += 1) {
+          if (lIndex > 0) {
+            lBuffer += ",";
+          }
+          lBuffer += JSON.stringify(lValue[lIndex]);
+          if (lBuffer.length >= JSON_CHUNK_SIZE) {
+            yield lBuffer;
+            lBuffer = "";
+          }
+        }
+        lBuffer += "]";
+      } else {
+        lBuffer += JSON.stringify(lValue);
+      }
+    }
+  }
+
+  yield `${lBuffer}}`;
 }
 
 export default class Cache {
@@ -313,24 +365,6 @@ export default class Cache {
   }
 
   /**
-   * @param {string} pPayload
-   * @param {boolean} pCompress
-   * @returns {Buffer|string}
-   */
-  #compact(pPayload, pCompress) {
-    if (pCompress) {
-      // see ./cache-rationales.md#cache-compression for rationale
-      return brotliCompressSync(pPayload, {
-        params: {
-          [zlibConstants.BROTLI_PARAM_QUALITY]:
-            zlibConstants.BROTLI_MIN_QUALITY,
-        },
-      });
-    }
-    return pPayload;
-  }
-
-  /**
    * @param {string} pCacheFolder
    * @param {ICruiseResult} pCruiseResult
    * @param {IRevisionData=} pRevisionData
@@ -339,16 +373,30 @@ export default class Cache {
     const lRevisionData = pRevisionData ?? this.#revisionData;
 
     await mkdir(pCacheFolder, { recursive: true });
-    const lUncompressedPayload = JSON.stringify(
-      this.#cacheStrategy.prepareRevisionDataForSaving(
-        pCruiseResult,
-        lRevisionData,
-      ),
+    const lPrepared = this.#cacheStrategy.prepareRevisionDataForSaving(
+      pCruiseResult,
+      lRevisionData,
     );
-    const lPayload = this.#compact(lUncompressedPayload, this.#compress);
+    const lFileName = join(pCacheFolder, CACHE_FILE_NAME);
+    const lJsonStream = Readable.from(generateJsonChunks(lPrepared));
 
-    // relying on writeFile defaults to 'do the right thing' (i.e. utf8
-    // when the payload is a string; raw buffer otherwise)
-    await writeFile(join(pCacheFolder, CACHE_FILE_NAME), lPayload);
+    if (this.#compress) {
+      // see ./cache-rationales.md#cache-compression for rationale
+      await pipeline(
+        lJsonStream,
+        createBrotliCompress({
+          params: {
+            [zlibConstants.BROTLI_PARAM_QUALITY]:
+              zlibConstants.BROTLI_MIN_QUALITY,
+          },
+        }),
+        createWriteStream(lFileName),
+      );
+    } else {
+      await pipeline(
+        lJsonStream,
+        createWriteStream(lFileName, { encoding: "utf8" }),
+      );
+    }
   }
 }
