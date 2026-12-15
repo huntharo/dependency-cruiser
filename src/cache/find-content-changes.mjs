@@ -20,14 +20,10 @@ import findAllFiles from "#utl/find-all-files.mjs";
 /**
  * @param {Set<string>} pFileSet
  * @param {string} pBaseDirectory
- * @param {typeof getFileHashSync} pFileHashFunction
+ * @param {Map<string, string>} [pFileHashes]
  * @returns {(pModule:IModule) => IRevisionChange}
  */
-function diffCachedModuleAgainstFileSet(
-  pFileSet,
-  pBaseDirectory,
-  pFileHashFunction = getFileHashSync,
-) {
+function diffCachedModuleAgainstFileSet(pFileSet, pBaseDirectory, pFileHashes) {
   return (pModule) => {
     if (!moduleIsInterestingForDiff(pModule)) {
       return { name: pModule.source, type: "ignored" };
@@ -37,8 +33,9 @@ function diffCachedModuleAgainstFileSet(
       return { name: pModule.source, type: "deleted" };
     }
 
-    const lNewCheckSum = pFileHashFunction(
+    const lNewCheckSum = getFileHashSync(
       join(pBaseDirectory, pModule.source),
+      pFileHashes,
     );
     if (lNewCheckSum !== pModule.checksum) {
       return {
@@ -72,6 +69,7 @@ function diffCachedModuleAgainstFileSet(
  * @param {string} pDirectory
  * @param {ICruiseResult} pCachedCruiseResult
  * @param {Object} pOptions
+ * @param {Map<string, string>} [pOptions.fileHashes]
  * @param {Set<string>} pOptions.extensions
  * @param {string} pOptions.baseDir
  * @param {IStrictExcludeType} pOptions.exclude
@@ -94,7 +92,11 @@ export default function findContentChanges(
 
   bus.debug("cache: content: get (cached - new)");
   const lDiffCachedVsNew = pCachedCruiseResult.modules.map(
-    diffCachedModuleAgainstFileSet(lFileSet, pOptions.baseDir),
+    diffCachedModuleAgainstFileSet(
+      lFileSet,
+      pOptions.baseDir,
+      pOptions.fileHashes,
+    ),
   );
 
   bus.debug("cache: content: get (new - cached)");
@@ -108,7 +110,10 @@ export default function findContentChanges(
     lDiffNewVsCached.push({
       name: lFileName,
       type: /** @type import('watskeburt').changeType */ ("added"),
-      checksum: getFileHashSync(join(pOptions.baseDir, lFileName)),
+      checksum: getFileHashSync(
+        join(pOptions.baseDir, lFileName),
+        pOptions.fileHashes,
+      ),
     });
   }
 

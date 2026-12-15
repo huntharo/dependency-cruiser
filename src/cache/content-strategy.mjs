@@ -17,14 +17,18 @@ import {
 
 /**
  * @param {string} pBaseDirectory
+ * @param {Map<string, string>} pFileHashes
  * @returns {(pModule: IModule) => IModule}
  */
-function addCheckSumToModule(pBaseDirectory) {
+function addCheckSumToModule(pBaseDirectory, pFileHashes) {
   return (pModule) => {
     if (moduleIsInterestingForDiff(pModule)) {
       return {
         ...pModule,
-        checksum: getFileHashSync(join(pBaseDirectory, pModule.source)),
+        checksum: getFileHashSync(
+          join(pBaseDirectory, pModule.source),
+          pFileHashes,
+        ),
       };
     }
     return pModule;
@@ -48,6 +52,9 @@ function refreshChanges(pChanges, pModules) {
 }
 
 export default class ContentStrategy {
+  /** @type {Map<string, string>} */
+  #fileHashes = new Map();
+
   /**
    * @param {string} pDirectory
    * @param {ICruiseResult} pCachedCruiseResult
@@ -61,6 +68,7 @@ export default class ContentStrategy {
    * @returns {IRevisionData}
    */
   getRevisionData(pDirectory, pCachedCruiseResult, pCruiseOptions, pOptions) {
+    this.#fileHashes.clear();
     const lOptions = {
       diffListFn: findContentChanges,
       baseDir: process.cwd(),
@@ -72,6 +80,7 @@ export default class ContentStrategy {
         lOptions.diffListFn(pDirectory, pCachedCruiseResult, {
           baseDir: lOptions.baseDir,
           extensions: lOptions.extensions,
+          fileHashes: this.#fileHashes,
           includeOnly: pCruiseOptions.includeOnly,
           exclude: pCruiseOptions.exclude,
         })
@@ -106,7 +115,10 @@ export default class ContentStrategy {
    */
   prepareRevisionDataForSaving(pCruiseResult, pRevisionData) {
     const lModulesWithCheckSum = pCruiseResult.modules.map(
-      addCheckSumToModule(pCruiseResult.summary.optionsUsed.baseDir || "."),
+      addCheckSumToModule(
+        pCruiseResult.summary.optionsUsed.baseDir || ".",
+        this.#fileHashes,
+      ),
     );
     const lRevisionData = {
       ...pRevisionData,
