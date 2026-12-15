@@ -115,6 +115,24 @@ describe("[I] extract/resolve/module-classifiers - getAliasTypes", () => {
     );
   });
 
+  it("reuses workspace globs for successive imports from the same manifest", () => {
+    let lReads = 0;
+    const lWorkspaces = ["packages/*"];
+    Object.defineProperty(lWorkspaces, 0, {
+      get() {
+        lReads += 1;
+        return "packages/*";
+      },
+    });
+    const lManifest = { workspaces: lWorkspaces };
+    const lClassify = (pName) =>
+      getAliasTypes(pName, `node_modules/${pName}/index.js`, {}, lManifest);
+    deepEqual(lClassify("first"), []);
+    const lInitialReads = lReads;
+    deepEqual(lClassify("second"), []);
+    deepEqual(lReads, lInitialReads);
+  });
+
   it("returns aliased and aliased-workspace for workspace alias (literals)", () => {
     const lManifest = {
       name: "test",
